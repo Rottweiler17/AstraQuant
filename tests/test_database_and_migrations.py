@@ -24,6 +24,8 @@ _EXPECTED_SPRINT1_TABLES = {
     "data_quality_events",
     "virtual_portfolios",
     "system_events",
+    "ohlcv_bars",
+    "option_chain_snapshots",
 }
 
 

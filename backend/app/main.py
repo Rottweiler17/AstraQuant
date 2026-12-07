@@ -5,6 +5,7 @@ from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI, Request
+from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 
 from backend.app.api.v1.router import api_v1_router
@@ -49,6 +50,14 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         docs_url=f"{resolved_settings.api_v1_prefix}/docs",
         openapi_url=f"{resolved_settings.api_v1_prefix}/openapi.json",
         lifespan=lifespan,
+    )
+
+    app.add_middleware(
+        CORSMiddleware,
+        allow_origins=resolved_settings.cors_origins,
+        allow_credentials=False,
+        allow_methods=["GET", "HEAD", "OPTIONS"],
+        allow_headers=["*"],
     )
 
     @app.exception_handler(CapabilityError)

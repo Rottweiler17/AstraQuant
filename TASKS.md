@@ -1,7 +1,7 @@
 # TASKS.md — AstraQuant Implementation Roadmap & Sprint Tracker
 
-**Current Phase:** Sprint 1 — Backend Foundation, Database & Domain Contracts *(Live TimescaleDB & Migration Verified — Awaiting Principal Architect Sign-Off)*  
-**Gate Status:** **STOPPED AFTER SPRINT 1** *(Do not begin Sprint 2 until Principal Architect signs off on Sprint 1 and authorizes Sprint 2.)*  
+**Current Phase:** Sprint 2 — Vendor-Independent Data Layer, Parquet/DuckDB & Frontend Shell *(Implemented & Verified — Awaiting Principal Architect Sign-Off)*  
+**Gate Status:** **STOPPED AFTER SPRINT 2** *(Do not begin Sprint 3 until Principal Architect reviews Sprint 2 and authorizes Sprint 3.)*  
 **Authoritative Architecture:** [docs/MASTER_ARCHITECTURE.md](docs/MASTER_ARCHITECTURE.md)
 
 ---
@@ -49,17 +49,25 @@
 - [x] Enforce fail-closed PostgreSQL readiness when TimescaleDB extension is absent (HTTP 503 / `unhealthy`) and update `README.md` status
 - [x] Set up Pytest foundation (`27 passed` across config/logging, domain contracts, fail-closed capability gating, virtual-only isolation, health/PostgreSQL-TimescaleDB readiness mocks, and SQLite Alembic upgrade/downgrade roundtrip), plus `ruff check .` and `mypy backend` (`0 issues`)
 - [x] Start live PostgreSQL + TimescaleDB container via `docker compose up -d` (`5433 -> 5432` healthy), verify Windows Python connection to `127.0.0.1:5433`, and execute `uv run alembic upgrade head` applying migration `20261207_0001`
-- [ ] **GATE:** Principal Architect Sprint 1 sign-off & Sprint 2 authorization.
+- [x] **GATE:** Principal Architect Sprint 1 sign-off & Sprint 2 authorization.
 
 ---
 
-## Downstream Backlog (Sprints 2–9)
+## Sprint 2: Vendor-Independent Data Layer, Parquet/DuckDB & Frontend Shell *(Implemented — Stopped for Review)*
 
-### Sprint 2: Vendor-Independent Data Layer, Parquet/DuckDB & Frontend Shell
-*(Depends on: Sprint 1; verified provider adapters gated until provider check completes)*
-- [ ] Implement vendor-independent `MarketDataPort`, timestamp normalization, QA validator, and Parquet/DuckDB archive
-- [ ] Create deterministic synthetic test fixtures
-- [ ] Initialize Next.js + TypeScript + Tailwind CSS shell (Data Health & Capability Coverage)
+- [x] Vendor-independent `MarketDataPort` and deterministic file/Parquet/CSV adapter (`LocalFileMarketDataAdapter`)
+- [x] Canonical `OHLCVRecord` & `OptionChainSnapshotRecord` (`1m` baseline; `5m` and sub-minute `<60s` schema & Parquet/TimescaleDB routing)
+- [x] Verified-capability synthetic fixtures (`OHLCV`, `L1` BBO-only, `L1` trades+BBO preserving `INFERRED` & `UNKNOWN`, `L2` MBP snapshots, `L3` sequenced MBO events)
+- [x] Deterministic Data-Quality framework (monotonic UTC timestamps, duplicates, out-of-order, sequence gaps, crossed & stale books, SHA-256 batch checksums)
+- [x] Partitioned Parquet analytical storage (`Polars` + `PyArrow`) and parameterized embedded `DuckDB` query engine
+- [x] Alembic migration `20261207_0002_sprint2_market_data_tables.py` (`ohlcv_bars` & `option_chain_snapshots` hypertables + `is_synthetic`) applied to live TimescaleDB (`5433 -> 5432`)
+- [x] Read-only API endpoints (`/api/v1/data-health`, `/data-capabilities`, `/instruments`, `/market-data/ohlcv`, `/market-data/option-chain`, `/market-data/datasets/{source_id}/preview`)
+- [x] Next.js App Router + strict TypeScript + Tailwind CSS terminal shell (`Data Health`, `Capability Coverage`, `Instrument Master Explorer`) backed by live APIs and Vitest unit tests
+- [ ] **GATE:** Principal Architect Sprint 2 sign-off & Sprint 3 authorization.
+
+---
+
+## Downstream Backlog (Sprints 3–9)
 
 ### Sprint 3: Futures/Options Coverage & Quantitative Core
 *(Depends on: Sprint 2 + verified NSE reference seeds)*

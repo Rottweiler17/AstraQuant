@@ -6,7 +6,7 @@ Run the following PowerShell script from the repository root (`D:\Trading\AstraQ
 $ErrorActionPreference = "Stop"
 
 $sourceRoot = (Resolve-Path "D:\Trading\AstraQuant").Path
-$destZip    = "D:\Trading\AstraQuant_Sprint1.zip"
+$destZip    = "D:\Trading\AstraQuant_Sprint2.zip"
 $destZipFull = [System.IO.Path]::GetFullPath($destZip)
 
 # Directories excluded at ANY depth (never descended into)
@@ -165,6 +165,8 @@ try {
         "uv.lock",
         "backend/app/main.py",
         "backend/app/db/migrations/versions/20261207_0001_initial_sprint1_foundation.py",
+        "backend/app/db/migrations/versions/20261207_0002_sprint2_market_data_tables.py",
+        "frontend/package.json",
         "docs/MASTER_ARCHITECTURE.md"
     )
     foreach ($req in $required) {

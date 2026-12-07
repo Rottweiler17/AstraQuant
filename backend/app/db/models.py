@@ -164,6 +164,7 @@ class DataSourceModel(Base):
     provider_name: Mapped[str] = mapped_column(Text, nullable=False)
     capability_tier: Mapped[str] = mapped_column(Text, nullable=False)
     default_granularity: Mapped[str] = mapped_column(Text, nullable=False)
+    is_synthetic: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
     notes: Mapped[str] = mapped_column(Text, nullable=False, default="")
 
     __table_args__ = (
@@ -331,3 +332,76 @@ class SystemEventModel(Base):
     category: Mapped[str] = mapped_column(Text, nullable=False)
     severity: Mapped[str] = mapped_column(Text, nullable=False)
     payload_json: Mapped[dict[str, Any]] = mapped_column(JSON_VARIANT, nullable=False, default=dict)
+
+
+class OhlcvBarModel(Base):
+    """Canonical OHLCV time-series bars (TimescaleDB hypertable on PostgreSQL)."""
+
+    __tablename__ = "ohlcv_bars"
+
+    ts_exchange_utc: Mapped[datetime] = mapped_column(DateTime(timezone=True), primary_key=True)
+    ts_receipt_utc: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    instrument_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid, ForeignKey("instruments.instrument_id"), primary_key=True
+    )
+    timeframe: Mapped[str] = mapped_column(Text, primary_key=True)
+    source_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid, ForeignKey("data_sources.source_id"), primary_key=True
+    )
+    raw_source_ref: Mapped[str | None] = mapped_column(Text, nullable=True)
+    open: Mapped[Decimal] = mapped_column(Numeric(18, 6), nullable=False)
+    high: Mapped[Decimal] = mapped_column(Numeric(18, 6), nullable=False)
+    low: Mapped[Decimal] = mapped_column(Numeric(18, 6), nullable=False)
+    close: Mapped[Decimal] = mapped_column(Numeric(18, 6), nullable=False)
+    volume: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    open_interest: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
+    vwap: Mapped[Decimal | None] = mapped_column(Numeric(18, 6), nullable=True)
+    quality_flags: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+
+    __table_args__ = (
+        CheckConstraint("volume >= 0", name="ck_ohlcv_bars_volume_nonneg"),
+    )
+
+
+class OptionChainSnapshotModel(Base):
+    """Option-chain snapshots (1m baseline; supports 5m and sub-minute provenance)."""
+
+    __tablename__ = "option_chain_snapshots"
+
+    ts_exchange_utc: Mapped[datetime] = mapped_column(DateTime(timezone=True), primary_key=True)
+    ts_receipt_utc: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    instrument_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid, ForeignKey("instruments.instrument_id"), primary_key=True
+    )
+    underlying_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid, ForeignKey("instruments.instrument_id"), nullable=False
+    )
+    source_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid, ForeignKey("data_sources.source_id"), primary_key=True
+    )
+    cadence_sec: Mapped[int] = mapped_column(Integer, primary_key=True, default=60)
+    expiry_date: Mapped[date] = mapped_column(Date, nullable=False)
+    strike_price: Mapped[Decimal] = mapped_column(Numeric(18, 4), nullable=False)
+    contract_type: Mapped[str] = mapped_column(Text, nullable=False)
+    underlying_spot: Mapped[Decimal] = mapped_column(Numeric(18, 6), nullable=False)
+    synthetic_fut: Mapped[Decimal | None] = mapped_column(Numeric(18, 6), nullable=True)
+    bid_px: Mapped[Decimal | None] = mapped_column(Numeric(18, 6), nullable=True)
+    ask_px: Mapped[Decimal | None] = mapped_column(Numeric(18, 6), nullable=True)
+    last_px: Mapped[Decimal | None] = mapped_column(Numeric(18, 6), nullable=True)
+    volume: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
+    open_interest: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
+    iv: Mapped[Decimal | None] = mapped_column(Numeric(10, 6), nullable=True)
+    delta: Mapped[Decimal | None] = mapped_column(Numeric(10, 6), nullable=True)
+    gamma: Mapped[Decimal | None] = mapped_column(Numeric(12, 8), nullable=True)
+    theta: Mapped[Decimal | None] = mapped_column(Numeric(12, 6), nullable=True)
+    vega: Mapped[Decimal | None] = mapped_column(Numeric(12, 6), nullable=True)
+    rho: Mapped[Decimal | None] = mapped_column(Numeric(12, 6), nullable=True)
+    greeks_inferred: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    calculation_version: Mapped[str] = mapped_column(
+        Text, nullable=False, default="RAW_SNAPSHOT_ONLY"
+    )
+
+    __table_args__ = (
+        CheckConstraint("cadence_sec > 0", name="ck_option_chain_cadence_pos"),
+        CheckConstraint("contract_type IN ('CE', 'PE')", name="ck_option_chain_contract_type"),
+    )

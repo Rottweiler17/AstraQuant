@@ -1,0 +1,1 @@
+$md = Get-Content -Raw -Encoding UTF8 ".\for Zip.md"; if ($md -match '(?s)```powershell\r?\n(.*?)\r?\n```') { Invoke-Expression $matches[1] }

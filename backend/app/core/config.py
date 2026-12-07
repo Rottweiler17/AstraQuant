@@ -1,6 +1,7 @@
 """Environment-based application configuration using pydantic-settings."""
 
 from functools import lru_cache
+from pathlib import Path
 from typing import Literal
 from urllib.parse import urlsplit, urlunsplit
 
@@ -36,6 +37,10 @@ class Settings(BaseSettings):
     )
     db_echo: bool = False
     db_pool_pre_ping: bool = True
+    parquet_root_dir: Path = Path("data/parquet")
+    cors_origins: list[str] = Field(
+        default_factory=lambda: ["http://localhost:3000", "http://127.0.0.1:3000"]
+    )
 
     @field_validator("api_v1_prefix")
     @classmethod

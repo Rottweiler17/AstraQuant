@@ -63,5 +63,6 @@
 ## Project Status
 
 - **Sprint 0:** Approved (authoritative architecture, specifications, ADRs 001–005, and requirements traceability audit completed).
-- **Sprint 1:** Implemented and live PostgreSQL/TimescaleDB connectivity (`127.0.0.1:5433` -> container `5432`) and initial Alembic migration (`20261207_0001`) verified; awaiting Principal Architect sign-off.
-- **Sprint 2:** Not authorized.
+- **Sprint 1:** Approved (backend foundation, Pydantic domain contracts, Docker TimescaleDB, Alembic `20261207_0001`, Pytest suite).
+- **Sprint 2:** Implemented and verified (`MarketDataPort`, QA framework, OHLCV & `1m`/`5m`/sub-minute Option Chain ingestion, synthetic `L1`/`L2`/`L3` fixtures, partitioned Parquet + DuckDB query layer, Alembic `20261207_0002` on live TimescaleDB, and Next.js Data Health / Capability Coverage / Instrument Explorer terminal); awaiting Principal Architect sign-off.
+- **Sprint 3:** Not authorized.
