@@ -2,7 +2,7 @@
 
 **Current Phase:** Sprint 0 — Archival, Requirements Audit & Specification Alignment  
 **Gate Status:** **STOPPED FOR ARCHITECT AUTHORIZATION** *(Do not implement Sprint 1 code until reviewed and approved.)*  
-**Authoritative Architecture:** [docs/MASTER_ARCHITECTURE.md](file:///d:/Trading/AstraQuant/docs/MASTER_ARCHITECTURE.md)
+**Authoritative Architecture:** [docs/MASTER_ARCHITECTURE.md](docs/MASTER_ARCHITECTURE.md)
 
 ---
 
@@ -19,7 +19,8 @@
 - [x] Align `TASKS.md` and `docs/IMPLEMENTATION_ROADMAP.md` (Sprints 0–9) with strict Sprint 1 boundaries
 - [x] Keep `docs/REFERENCE_REGISTER.md` intact
 - [x] Update `docs/ARCHITECT_HANDOFF_REPORT.md`
-- [ ] **GATE:** Principal Architect review & authorization to start Sprint 1.
+- [x] Apply final Sprint 0 corrections: portable relative Markdown links, `L1` trade-print vs BBO-only footprint clarification (`INFERRED` + `UNKNOWN` preserved), and explicit `§3` traceability row
+- [ ] **GATE:** Principal Architect formal authorization to start Sprint 1.
 
 ---
 

@@ -13,7 +13,7 @@ Every order-flow computation validates the active dataset's `DataCapabilityProfi
 | Capability Tier | Observed Feed Inputs | Trade Aggressor Side | Resting Depth / Book Events | Supported Features | Explicitly Unavailable (`UNAVAILABLE`) |
 | :--- | :--- | :--- | :--- | :--- | :--- |
 | **`OHLCV`** | Aggregated candles (`1s`/`1m`/`5m`/`1d`), volume, optional OI | Unavailable | Unavailable | Coarse bar-approximated Volume Profile (`INFERRED_COARSE`), price structure | Footprint, Delta/CVD, Large Trade prints, Sweeps, Absorption, Exhaustion, L2 OBI, Heatmaps, Queue analysis |
-| **`L1`** | Individual trade prints and/or Best Bid/Ask (`BBO`) quotes | **Observed** only if natively supplied; otherwise **Inferred** (Quote/Lee-Ready/Tick) with **`UNKNOWN`** retained | BBO only (Level 1) | Exact-tick Volume Profile; Footprint, Delta/CVD (`is_inferred` tagged), Large Trades, price-volume proxy Absorption/Exhaustion | L2 Depth Imbalance (`OBI`), Book Slope, Multi-level Liquidity Heatmap, Resting Add/Cancel tracking, Queue reconstruction |
+| **`L1`** | Individual trade prints and/or Best Bid/Ask (`BBO`) quotes | **Observed** only if natively supplied; quote-based aggressor classification must be labelled **`INFERRED`** with **`UNKNOWN`** preserved | BBO only (Level 1) | With **individual trade prints**: exact-tick Volume Profile, Footprint, Delta/CVD (`INFERRED` unless native), Large Trades, proxy Absorption/Exhaustion. **BBO quotes alone do not provide trade volume or a genuine footprint** (spread/quote analytics only). | L2 Depth Imbalance (`OBI`), Book Slope, Multi-level Liquidity Heatmap, Resting Add/Cancel tracking, Queue reconstruction (and Footprint/CVD/Profile disabled if trade prints are absent) |
 | **`L2`** | Multi-level Market-by-Price (`MBP`) depth snapshots ($k$ levels) + trade prints | **Observed** (if flagged) or **Inferred** (`UNKNOWN` retained) | **Observed depth snapshots** (top $k$ price levels at snapshot cadence) | Everything in `L1` + Spread, $k$-level `OBI`, Microprice, Book Slope, **Snapshot-Based Liquidity Heatmap**, depth-backed Absorption (if cadence $\le 500\text{ms}$) | Order-by-order queue reconstruction, true inter-snapshot add/cancel tracking, individual order lifetime, L3 event replay |
 | **`L3`** | Sequenced Market-by-Order (`MBO`) event stream (`NEW`/`MOD`/`CANCEL`/`TRADE`) + sequence IDs | **Observed** (exact match-event order arrival/side) | **Observed order-by-order events** | Full book reconstruction, queue & liquidity persistence, true additions/cancellations/pulling, **Event-Derived Liquidity Heatmap** & replay | Invalidated immediately if feed exhibits sequence gaps or incomplete licensing |
 
@@ -57,11 +57,13 @@ services/orderflow/
 ### 3.1 Aggressor Side Classification (`BUY` / `SELL` / `UNKNOWN`)
 1. **Observed (`OBSERVED`):** Feed explicitly emits initiator side or `L3` match events establish passive vs. aggressive order timestamps (`seq_id`).
 2. **Inferred (`INFERRED_QUOTE_RULE` / `INFERRED_LEE_READY` / `INFERRED_TICK_RULE`):**
-   - *Quote Rule:* Trade price $\ge$ Best Ask $\implies$ `BUY`; Trade price $\le$ Best Bid $\implies$ `SELL`; midpoint/uncrossed ambiguity $\implies$ `LEE_READY` tick fallback or `UNKNOWN`.
-   - *Tick Rule:* Uptick $\implies$ `BUY`; Downtick $\implies$ `SELL`; initial zero-tick or stale quote $\implies$ `UNKNOWN`.
-   - **Mandatory Provenance:** Persist `aggressor_is_inferred = True`, `classification_method`, `confidence`, and `reference_bid`/`reference_ask`.
+   - Quote-based aggressor classification (comparing trade prints to BBO quotes) must always be labelled **`INFERRED`** unless an exchange-native aggressor side is supplied.
+   - *Quote Rule:* Trade price $\ge$ Best Ask $\implies$ `BUY`; Trade price $\le$ Best Bid $\implies$ `SELL`; midpoint/uncrossed ambiguity $\implies$ `LEE_READY` tick fallback or **`UNKNOWN`**.
+   - *Tick Rule:* Uptick $\implies$ `BUY`; Downtick $\implies$ `SELL`; initial zero-tick or stale quote $\implies$ **`UNKNOWN`**.
+   - **Mandatory Provenance:** Always preserve **`UNKNOWN`** classifications without converting them to buy/sell, and persist `aggressor_is_inferred = True`, `classification_method`, `confidence`, and `reference_bid`/`reference_ask`.
 
-### 3.2 Footprint Bars (`L1`+)
+### 3.2 Footprint Bars (`L1` Individual Trade Prints Required)
+- **Trade-Print Requirement:** **Individual trade prints are required for genuine footprint construction.** Best Bid/Ask (`BBO`) quotes alone do **not** provide trade volume or a genuine footprint and must fail closed (`CapabilityError` / `UNAVAILABLE`).
 - 2D matrix per timeframe/aggregation bar mapping tick-aligned price steps $p$ to `bid_volume(p)` (sell-aggressor), `ask_volume(p)` (buy-aggressor), `unknown_volume(p)`, and `delta(p) = ask_volume(p) - bid_volume(p)`.
 - **Imbalance & Stacked Imbalance:** Configurable ratio $R_{\text{imb}}$ (default `3.0`) and minimum volume threshold $V_{\min}$ comparing diagonal levels (`ask(p)` vs `bid(p - k·tick)`), flagging $\ge N_{\text{stack}}$ (default `3`) consecutive imbalanced levels.
 - Every footprint bar references the exact source trades/events and records `classification_quality`, `source_coverage`, and `calculation_version`.

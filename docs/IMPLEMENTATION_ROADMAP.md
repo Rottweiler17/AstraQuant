@@ -1,7 +1,7 @@
 # AstraQuant — Implementation Roadmap
 
 **Status:** Consolidated Sprint 0 — Awaiting Architect Sign-Off  
-**Authoritative Architecture:** [docs/MASTER_ARCHITECTURE.md](file:///d:/Trading/AstraQuant/docs/MASTER_ARCHITECTURE.md)  
+**Authoritative Architecture:** [MASTER_ARCHITECTURE.md](MASTER_ARCHITECTURE.md)  
 **Guiding Principle:** Build cleanly in strictly bounded vertical slices. Never implement UI, unverified provider integrations, order-flow math, strategies, or ML ahead of verified contracts, capability guards, and tests.
 
 ---

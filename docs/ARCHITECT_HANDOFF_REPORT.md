@@ -6,58 +6,41 @@ This document maintains a structured, copy-paste-ready engineering status report
 
 ---
 
-## Latest Report — Sprint 0: Original Plan Archival & Requirements Preservation Audit
+## Latest Report — Sprint 0: Final Corrections Applied (Awaiting Sprint 1 Authorization)
 
 ```markdown
-# AstraQuant — Sprint 0 Requirements Audit Report for Principal Architect
-Date: 2026-12-07 | Phase: Sprint 0 (Archival & Requirements Preservation Audit) | Status: STOPPED FOR AUTHORIZATION
+# AstraQuant — Sprint 0 Final Corrections Report for Principal Architect
+Date: 2026-12-07 | Phase: Sprint 0 (Final Corrections Applied) | Status: STOPPED FOR SPRINT 1 AUTHORIZATION
 
-## 1. Confirmation of Non-Implementation
-Explicit Confirmation: Zero application code (`backend/`, `frontend/`, Dockerfiles, migrations, or Sprint 1 code) was created. Only documentation, archival, audit, and governance updates were performed.
+## 1. Confirmations
+- **Zero Application Code Created:** Confirmed. No `backend/`, `frontend/`, Dockerfiles, Alembic migrations, or Sprint 1 source code files exist. Only Markdown documentation files were updated.
+- **Sprint 1 Scope Unchanged:** Strictly unchanged (repository/backend scaffolding with Python 3.12 + `uv`, FastAPI + `/api/v1/health`, Pydantic v2 domain contracts, PostgreSQL/TimescaleDB Docker Compose, Alembic initial migrations, config + structured JSON logging, Pytest foundation, fail-closed capability enforcement tests, and virtual-only isolation tests; no broker execution, live trading, strategy signals, order-flow math, ML models, LLM agents, or unverified market-data integrations).
 
-## 2. Archival & Organization Changes Made
-1. Archived Original Full Implementation Plan:
-   - Moved root `Master_Architecture.md` (1,229 lines) to `docs/archive/ORIGINAL_FULL_IMPLEMENTATION_PLAN.md` (1,238 lines with historical-reference banner).
-   - Added historical-reference notice stating `docs/MASTER_ARCHITECTURE.md` is the sole authoritative master architecture.
-   - Kept `docs/MASTER_ARCHITECTURE.md` concise while routing detailed requirements to their respective specification files.
-2. Produced Requirements Preservation & Traceability Audit (`docs/REQUIREMENTS_TRACEABILITY_REPORT.md`):
-   - Audited all sections (§1–§19) of `docs/archive/ORIGINAL_FULL_IMPLEMENTATION_PLAN.md` against:
-     `ORDERFLOW_SPECIFICATION.md`, `DATA_REQUIREMENTS.md`, `DATABASE_SCHEMA.md`, `RESEARCH_METHODOLOGY.md`, `DATA_ENTITLEMENTS_AND_COMPLIANCE.md`, and `IMPLEMENTATION_ROADMAP.md`.
-   - Recorded `Preserved`, `Missing` (remediated), and `Conflicting` (resolved per ADR-004/005) status for every requirement without reintroducing outdated decisions (Kite Connect commitment, Level A–D names, Sprint 1 Next.js, etc.).
-3. Remediated Missing Requirements into Detailed Specifications:
-   - `docs/ORDERFLOW_SPECIFICATION.md`: Added `services/orderflow/` directory structure and explicit 11-point Order-Flow Acceptance Criteria.
-   - `docs/DATA_REQUIREMENTS.md`: Added incoming-record `raw_source_reference` provenance, configurable expiry & ATM ± N strike selection, and disconnect/replay/mapping QA rules.
-   - `docs/DATABASE_SCHEMA.md`: Added `cvd_series`, `order_flow_features`, `order_flow_event_outcomes`, `strategy_definitions`, `strategy_versions`, `research_signals`, `ml_datasets`, `ml_models`, `risk_events`, `raw_source_ref` on `ohlcv_bars`/Parquet schemas, and Design Note on JSONB vs child tables (`footprint_price_levels`/`volume_profile_buckets`).
-   - `docs/RESEARCH_METHODOLOGY.md`: Added F&O combined & divergence analysis, Bayesian probability updates, stat-arb & regime/trend/range classification, Hurst-as-research-feature guard, 6-item per-method documentation contract, full Event Study metrics (`MFE`, `MAE`, time-to-target/invalidation, frequency, win rate, regime/TOD splits, post-cost return), 10 strategy archetypes + signal lifecycle (`DETECTED -> EXITED`), virtual execution/risk controls (long options ask-entry/bid-exit, no LTP assumption, stale-quote entry block, kill switches), and Research/Virtual Acceptance Criteria.
-   - `docs/DATA_ENTITLEMENTS_AND_COMPLIANCE.md`: Added the 6 mandatory data/compliance distinctions (`trades vs quotes`, `aggressor vs inferred`, `snapshots vs events`, `candles vs trades`, `trades vs order events`, `current vs assumed entitlement`) and explicit license-approval gate before enabling virtual trading.
-4. Updated Navigation, ADRs & Governance:
-   - Updated `README.md` with structured links to `docs/MASTER_ARCHITECTURE.md`, all detailed specs, ADRs, `docs/REQUIREMENTS_TRACEABILITY_REPORT.md`, and `docs/archive/ORIGINAL_FULL_IMPLEMENTATION_PLAN.md`.
-   - Updated `docs/ADR/004-architecture-authority-and-consolidation.md` and `TASKS.md` to reflect archival completion (`docs/REFERENCE_REGISTER.md` preserved intact).
+## 2. Final Corrections Applied
+1. **Portable Relative Markdown Links:**
+   - Replaced all machine-specific absolute `file:///` links across `README.md`, `TASKS.md`, `docs/MASTER_ARCHITECTURE.md`, `docs/IMPLEMENTATION_ROADMAP.md`, and `docs/REQUIREMENTS_TRACEABILITY_REPORT.md` with portable repository-relative Markdown links. Verified zero `file:///` references remain anywhere in repository Markdown files.
+2. **Order-Flow Data Capability Clarifications (`L1` Trade Prints vs. BBO-Only Quotes):**
+   - Updated `docs/ORDERFLOW_SPECIFICATION.md`, `docs/DATA_REQUIREMENTS.md`, `docs/MASTER_ARCHITECTURE.md`, and `docs/ADR/001-market-data-abstraction.md` to state explicitly:
+     - **Individual trade prints are required for genuine footprint construction** (as well as delta, CVD, and tick-exact Volume Profile).
+     - **BBO quotes alone do not provide trade volume or a genuine footprint** (BBO-only supports spread/quote monitoring only).
+     - **Quote-based aggressor classification must be labelled `INFERRED`** unless an exchange-native aggressor side is supplied.
+     - **`UNKNOWN` classifications must always be preserved** and never coerced into buy or sell volume.
+3. **Explicit Section §3 Row Added to Traceability Report:**
+   - Added an explicit `§3` row to `docs/REQUIREMENTS_TRACEABILITY_REPORT.md` mapping the archived original high-level system architecture (`Overall architecture` pipeline) to `docs/MASTER_ARCHITECTURE.md` (§3 High-Level System Architecture & §4 Core Domain Subsystems).
 
-## 3. Compliance with Latest Approved Decisions
-All specifications remain strictly aligned with:
-- Python 3.12 + `uv` (`pyproject.toml` + `uv.lock`)
-- Four-tier capability model (`OHLCV`, `L1`, `L2`, `L3`) separating `L2` snapshots from `L3` MBO events
-- Vendor-independent data architecture (no committed provider)
-- Research-first & `VIRTUAL_ONLY` isolation
-- Strict Sprint 1 boundaries
+## 3. Complete Changed-File List (This Turn)
+- `README.md` (converted links to portable relative paths)
+- `TASKS.md` (converted link to relative path; recorded Sprint 0 final corrections)
+- `docs/IMPLEMENTATION_ROADMAP.md` (converted link to relative path)
+- `docs/MASTER_ARCHITECTURE.md` (converted links to relative paths; clarified `L1` trade-print vs BBO-only capability rules; aligned `Sprint 8 LLM` deferral reference)
+- `docs/ADR/001-market-data-abstraction.md` (clarified `L1` trade-print requirement vs BBO-only quotes, `INFERRED` label, and `UNKNOWN` preservation)
+- `docs/ORDERFLOW_SPECIFICATION.md` (clarified `L1` table row, §3.1 `INFERRED`/`UNKNOWN` aggressor rules, and §3.2 individual trade-print requirement for footprint)
+- `docs/DATA_REQUIREMENTS.md` (clarified Order Flow Core `L1` trade-print requirement, `INFERRED` quote classification, and `UNKNOWN` preservation)
+- `docs/REQUIREMENTS_TRACEABILITY_REPORT.md` (converted links to relative paths; added explicit `§3` row)
+- `docs/ARCHITECT_HANDOFF_REPORT.md` (updated with this final Sprint 0 report)
 
-## 4. Remaining Unresolved Decisions & Blockers
-1. Market-Data Provider & Licensing Verification (Blocker for Sprint 2+ real data).
-2. Verified NSE historical `lot_size_history` / expiry circulars, RBI T-Bill/MIBOR rates (Sprint 3), and India F&O statutory fee schedules (Sprint 6) to populate `docs/REFERENCE_REGISTER.md`.
-3. LLM runtime selection (intentionally deferred until Sprint 8).
-
-## 5. Approved Sprint 1 Scope (Ready Upon Authorization)
-Sprint 1 will only implement:
-- Repository and backend application scaffolding (`Python 3.12`, `uv`, `pyproject.toml`, `uv.lock`)
-- FastAPI application and `/api/v1/health` endpoints
-- Pydantic v2 domain contracts (`InstrumentId`, `CapabilityTier`, `DataCapabilityProfile`, `ProviderEntitlement`, `VirtualOnly` ledger constraints, `CapabilityError`)
-- PostgreSQL + TimescaleDB Docker Compose setup & Alembic initial migrations
-- Configuration (`pydantic-settings`) and structured JSON logging
-- Pytest foundation + fail-closed capability enforcement tests + virtual-only isolation tests
-
-## 6. Requested Next Step
-Review `docs/REQUIREMENTS_TRACEABILITY_REPORT.md` and the updated specifications, and issue formal authorization to begin Sprint 1.
+## 4. Requested Next Step
+Issue formal authorization to begin **Sprint 1** implementation under the locked scope.
 ```
 
 ---
@@ -65,8 +48,8 @@ Review `docs/REQUIREMENTS_TRACEABILITY_REPORT.md` and the updated specifications
 ## Archive — Earlier Sprint 0 Reports
 
 <details>
-<summary>2026-12-07 — Sprint 0 Architect Review Corrections & Initial Handoff</summary>
+<summary>2026-12-07 — Sprint 0 Archival, Requirements Preservation Audit, Review Corrections & Initial Handoff</summary>
 
-- Consolidated architecture into `docs/MASTER_ARCHITECTURE.md`, added `ADR-004` and `ADR-005`, updated `ADR-001` and `ADR-002`, locked `1m` option-chain baseline, `Python 3.12` + `uv`, `OHLCV`/`L1`/`L2`/`L3` tiers, and strict Sprint 1 boundaries.
+- Archived original root `Master_Architecture.md` to `docs/archive/ORIGINAL_FULL_IMPLEMENTATION_PLAN.md`, created `docs/REQUIREMENTS_TRACEABILITY_REPORT.md`, remediated missing requirements into detailed specs, added `ADR-004` and `ADR-005`, updated `ADR-001` and `ADR-002`, locked `1m` option-chain baseline, `Python 3.12` + `uv`, `OHLCV`/`L1`/`L2`/`L3` tiers, and strict Sprint 1 boundaries.
 
 </details>

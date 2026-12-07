@@ -1,25 +1,25 @@
 # AstraQuant — Requirements Preservation & Traceability Report
 
 **Audit Date:** 2026-12-07  
-**Baseline Audited:** [ORIGINAL_FULL_IMPLEMENTATION_PLAN.md](file:///d:/Trading/AstraQuant/docs/archive/ORIGINAL_FULL_IMPLEMENTATION_PLAN.md) (1,229 original lines; archived from root `Master_Architecture.md`)  
-**Authoritative Master:** [MASTER_ARCHITECTURE.md](file:///d:/Trading/AstraQuant/docs/MASTER_ARCHITECTURE.md)
+**Baseline Audited:** [ORIGINAL_FULL_IMPLEMENTATION_PLAN.md](archive/ORIGINAL_FULL_IMPLEMENTATION_PLAN.md) (1,229 original lines; archived from root `Master_Architecture.md`)  
+**Authoritative Master:** [MASTER_ARCHITECTURE.md](MASTER_ARCHITECTURE.md)
 
 ---
 
 ## 1. Executive Audit Summary
 
 Every section (§1–§19) of the archived original plan was audited against the six detailed specification documents:
-1. [ORDERFLOW_SPECIFICATION.md](file:///d:/Trading/AstraQuant/docs/ORDERFLOW_SPECIFICATION.md)
-2. [DATA_REQUIREMENTS.md](file:///d:/Trading/AstraQuant/docs/DATA_REQUIREMENTS.md)
-3. [DATABASE_SCHEMA.md](file:///d:/Trading/AstraQuant/docs/DATABASE_SCHEMA.md)
-4. [RESEARCH_METHODOLOGY.md](file:///d:/Trading/AstraQuant/docs/RESEARCH_METHODOLOGY.md)
-5. [DATA_ENTITLEMENTS_AND_COMPLIANCE.md](file:///d:/Trading/AstraQuant/docs/DATA_ENTITLEMENTS_AND_COMPLIANCE.md)
-6. [IMPLEMENTATION_ROADMAP.md](file:///d:/Trading/AstraQuant/docs/IMPLEMENTATION_ROADMAP.md)
+1. [ORDERFLOW_SPECIFICATION.md](ORDERFLOW_SPECIFICATION.md)
+2. [DATA_REQUIREMENTS.md](DATA_REQUIREMENTS.md)
+3. [DATABASE_SCHEMA.md](DATABASE_SCHEMA.md)
+4. [RESEARCH_METHODOLOGY.md](RESEARCH_METHODOLOGY.md)
+5. [DATA_ENTITLEMENTS_AND_COMPLIANCE.md](DATA_ENTITLEMENTS_AND_COMPLIANCE.md)
+6. [IMPLEMENTATION_ROADMAP.md](IMPLEMENTATION_ROADMAP.md)
 
 ### Findings Breakdown
 - **Preserved:** Core vision, non-execution rules, multi-asset instrument design, order-flow algorithms, hybrid Postgres/TimescaleDB + Parquet/DuckDB storage, 19 UI terminal views, read-only REST/WS surface, and reliability controls.
 - **Missing (Found & Remediated in This Pass):** Several granular tables (`cvd_series`, `order_flow_features`, `order_flow_event_outcomes`, `strategy_definitions`, `strategy_versions`, `research_signals`, `ml_datasets`, `ml_models`, `risk_events`), Parquet `raw_source_ref` traceability, Bayesian probability updates, statistical arbitrage & regime diagnostics, per-method documentation templates, Event Study MFE/MAE/time-to-target/stratification metrics, strategy archetypes + signal lifecycle, bid/ask long-option simulation + kill switches, and formal Order-Flow/Research/Virtual acceptance criteria were missing from individual detailed specs despite being summarized in `MASTER_ARCHITECTURE.md`. All have now been added to their respective detailed specification documents.
-- **Conflicting (Resolved Per Architect Rulings):** Outdated decisions in the archived original plan (Kite Connect initial provider assumption, Level A–D capability labels, 11-sprint numbering placing Next.js in Sprint 1, unspecified Python tooling, and Canvas/WebGL ambiguity) were **not** reintroduced; they remain resolved per [ADR-001](file:///d:/Trading/AstraQuant/docs/ADR/001-market-data-abstraction.md), [ADR-004](file:///d:/Trading/AstraQuant/docs/ADR/004-architecture-authority-and-consolidation.md), and [ADR-005](file:///d:/Trading/AstraQuant/docs/ADR/005-technology-stack-and-deferrals.md).
+- **Conflicting (Resolved Per Architect Rulings):** Outdated decisions in the archived original plan (Kite Connect initial provider assumption, Level A–D capability labels, 11-sprint numbering placing Next.js in Sprint 1, unspecified Python tooling, and Canvas/WebGL ambiguity) were **not** reintroduced; they remain resolved per [ADR-001](ADR/001-market-data-abstraction.md), [ADR-004](ADR/004-architecture-authority-and-consolidation.md), and [ADR-005](ADR/005-technology-stack-and-deferrals.md).
 
 ---
 
@@ -28,6 +28,7 @@ Every section (§1–§19) of the archived original plan was audited against the
 | Original § | Requirement from Archived Original Plan | Destination Document | Audit Status (Pre-Remediation) | Correction / Resolution |
 | :--- | :--- | :--- | :--- | :--- |
 | **§1–2** | Research-first, virtual-only, no live execution/OMS/credentials, auth isolated from execution, agents cannot bypass risk, missing/stale data invalidates calcs, no inferred institutional claims | `MASTER_ARCHITECTURE.md`, `ADR-003`, `DATA_ENTITLEMENTS_AND_COMPLIANCE.md`, `RESEARCH_METHODOLOGY.md` | **Preserved** | Maintained verbatim across authoritative docs and `AGENTS.md`. |
+| **§3** | High-level end-to-end system architecture (`Data Providers -> Data Connector Layer -> Market Data Normaliser -> Trade Data & Order Book Data -> Order Flow Engine -> Market Intelligence -> Quant Research Engine -> Decision Validation -> Virtual Trading Engine -> Analytics and Research Terminal`) | `docs/MASTER_ARCHITECTURE.md` (§3 High-Level System Architecture & §4 Core Domain Subsystems) | **Preserved** | Consolidated cleanly in `docs/MASTER_ARCHITECTURE.md` §3–4 with vendor-independent connectors, Parquet/DuckDB + TimescaleDB hybrid storage, and four-tier (`OHLCV`/`L1`/`L2`/`L3`) capability gating. |
 | **§4** | 7 instrument types, NIFTY/BANKNIFTY futures & CE/PE options, 14 metadata fields, configurable expiry & ATM $\pm N$ strikes, no hardcoded expiry/lot/tick, `instrument_snapshots` | `DATABASE_SCHEMA.md`, `DATA_REQUIREMENTS.md` | **Preserved** *(minor detail gap in `DATA_REQUIREMENTS.md`)* | Added explicit configurable expiry selection, ATM $\pm N$ strikes, `segment`, `token`, and `validity_dates` to `DATA_REQUIREMENTS.md` §2–3. |
 | **§5** | Vendor-independent adapters (`MarketDataPort`), incoming record metadata (`raw_source_reference`, `sequence_number`, `ts_exchange`/`ts_receipt`) | `DATA_REQUIREMENTS.md`, `DATABASE_SCHEMA.md`, `DATA_ENTITLEMENTS_AND_COMPLIANCE.md` | **Missing** `raw_source_ref` on `ohlcv_bars`/Parquet | Added `raw_source_ref` and full incoming-record provenance checklist to `DATA_REQUIREMENTS.md` §1 and `DATABASE_SCHEMA.md` §2.3/§3. |
 | **§5** | Initial provider candidate: Zerodha Kite Connect | `DATA_ENTITLEMENTS_AND_COMPLIANCE.md`, `ADR-001` | **Conflicting** | **Rejected/Superseded:** Vendor-independent interface adopted; no provider committed prior to verifying coverage, limits, and licensing. |

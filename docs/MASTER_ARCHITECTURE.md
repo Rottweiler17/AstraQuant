@@ -5,7 +5,7 @@
 **Initial Market Focus:** Indian Index Derivatives — NSE `NIFTY` and `BANKNIFTY` Futures and Options (`NFO`)  
 **Future Extensibility:** Global Equities, Forex, Commodities, and Crypto  
 
-> **Authority Notice:** Per [ADR-004](file:///d:/Trading/AstraQuant/docs/ADR/004-architecture-authority-and-consolidation.md), this document (`docs/MASTER_ARCHITECTURE.md`) is the **sole authoritative architecture specification** for AstraQuant. The earlier root draft (`Master_Architecture.md`) is superseded and retained only as non-authoritative historical context until formally archived.
+> **Authority Notice:** Per [ADR-004](ADR/004-architecture-authority-and-consolidation.md), this document (`docs/MASTER_ARCHITECTURE.md`) is the **sole authoritative architecture specification** for AstraQuant. The earlier root draft (`Master_Architecture.md`) has been moved to [ORIGINAL_FULL_IMPLEMENTATION_PLAN.md](archive/ORIGINAL_FULL_IMPLEMENTATION_PLAN.md) as non-authoritative historical reference.
 
 ---
 
@@ -27,7 +27,7 @@ AstraQuant is a **strictly research-first, virtual-trading-only** quantitative a
 
 ## 2. Architecture Consolidation Summary (Conflict Resolution)
 
-This consolidated specification reconciles the earlier root draft (`Master_Architecture.md`) with `docs/MASTER_ARCHITECTURE.md` per [ADR-004](file:///d:/Trading/AstraQuant/docs/ADR/004-architecture-authority-and-consolidation.md):
+This consolidated specification reconciles the earlier root draft (`Master_Architecture.md`, archived at [ORIGINAL_FULL_IMPLEMENTATION_PLAN.md](archive/ORIGINAL_FULL_IMPLEMENTATION_PLAN.md)) with `docs/MASTER_ARCHITECTURE.md` per [ADR-004](ADR/004-architecture-authority-and-consolidation.md):
 
 | Area | Resolution Adopted |
 | :--- | :--- |
@@ -108,7 +108,7 @@ All external sources connect via `MarketDataPort` adapters and normalize timesta
 | Capability Tier | Data Observed | Supported Capabilities | Explicitly Unsupported (`UNAVAILABLE`) |
 | :--- | :--- | :--- | :--- |
 | **`OHLCV`** | Aggregated candles (`1s`/`1m`/`1d`), volume, optional OI | Price structure, coarse bar-interpolated Volume Profile (`INFERRED_COARSE`), stats/regime/backtest on bars | Footprint, true Delta/CVD, large trade prints, sweeps, L2 OBI, heatmaps, queue analysis |
-| **`L1`** | Individual trade prints and/or Best Bid/Ask (`BBO`) quotes | Tick-exact Volume Profile; Footprint, Delta/CVD, Large Trades (with **inferred** aggressor if native flag absent, preserving `UNKNOWN`), price-volume proxy absorption/exhaustion | L2 depth imbalance, multi-level liquidity heatmap, resting liquidity pulling/adding, queue reconstruction |
+| **`L1`** | Individual trade prints and/or Best Bid/Ask (`BBO`) quotes (`L1` trades vs. BBO-only) | With **individual trade prints**: tick-exact Volume Profile; Footprint, Delta/CVD, Large Trades (quote-based aggressor classification must be labelled **`INFERRED`** unless natively supplied, preserving **`UNKNOWN`**), price-volume proxy absorption/exhaustion. **BBO quotes alone** support spread/quote analytics only (no trade volume or genuine footprint). | L2 depth imbalance, multi-level liquidity heatmap, resting liquidity pulling/adding, queue reconstruction (and footprint/CVD/volume profile disabled when trade prints are absent) |
 | **`L2`** | Market-by-Price (`MBP`) multi-level depth snapshots ($k$ levels) + trades | Everything in `L1` + Spread, $k$-level Depth Imbalance (`OBI`), Microprice, Book Slope, **Snapshot-Based Liquidity Heatmap**, depth-backed absorption (if cadence sufficient) | Order-by-order queue reconstruction, exact inter-snapshot add/cancel tracking, individual order lifetime |
 | **`L3`** | Sequenced Market-by-Order (`MBO`) events (`NEW`/`MOD`/`CANCEL`/`TRADE`) | Full book reconstruction, true order-level aggressor side, liquidity additions/cancellations/pulling, queue persistence, event-derived heatmap replay | Unavailable if feed has sequence gaps or incomplete licensing |
 
@@ -187,10 +187,10 @@ Every view must display: **data source**, **capability tier (`OHLCV`/`L1`/`L2`/`
 
 ## 6. Approved Technology Stack & Deferrals
 
-Per [ADR-005](file:///d:/Trading/AstraQuant/docs/ADR/005-technology-stack-and-deferrals.md):
+Per [ADR-005](ADR/005-technology-stack-and-deferrals.md):
 - **Python Runtime & Packaging:** Python 3.12 managed by `uv` (`pyproject.toml` + committed `uv.lock`).
 - **Backend:** FastAPI, Pydantic v2, structured JSON logging, Alembic, Pytest.
 - **Data & Compute:** PostgreSQL + TimescaleDB, Apache Parquet + DuckDB, Polars, NumPy, Pandas, SciPy, Statsmodels, scikit-learn, XGBoost, LightGBM.
 - **Frontend:** Next.js, TypeScript (`strict: true`), Tailwind CSS, TradingView Lightweight Charts with custom chart primitives initially (Canvas/WebGL only if justified by profiling).
 - **Infrastructure:** Docker Compose, Git.
-- **Explicitly Deferred:** Redis, Kafka, Rust components, MLflow, microservices, and Sprint 7 LLM runtime selection.
+- **Explicitly Deferred:** Redis, Kafka, Rust components, MLflow, microservices, and Sprint 8 LLM runtime selection.
