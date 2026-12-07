@@ -1,0 +1,53 @@
+# Environments & Secrets
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+.venv/
+venv/
+env/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+dist/
+build/
+*.egg-info/
+
+# Node / Next.js (Frontend)
+node_modules/
+.next/
+out/
+npm-debug.log*
+yarn-debug.log*
+pnpm-debug.log*
+.tsbuildinfo
+
+# Market Data, DuckDB & Local Storage (Never commit licensed data dumps)
+data/
+*.parquet
+*.duckdb
+*.duckdb.wal
+*.db
+*.sqlite3
+*.csv
+*.zip
+*.gz
+
+# Docker / Logs
+logs/
+*.log
+pgdata/
+
+# IDEs & OS
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
