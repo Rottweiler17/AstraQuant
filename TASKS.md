@@ -1,7 +1,7 @@
 # TASKS.md — AstraQuant Implementation Roadmap & Sprint Tracker
 
-**Current Phase:** Sprint 1 — Backend Foundation, Database & Domain Contracts *(Implemented — Pending Docker/TimescaleDB Host Verification & Sprint 2 Authorization)*  
-**Gate Status:** **STOPPED AFTER SPRINT 1** *(Do not begin Sprint 2 until Principal Architect reviews Sprint 1.)*  
+**Current Phase:** Sprint 1 — Backend Foundation, Database & Domain Contracts *(Live TimescaleDB & Migration Verified — Awaiting Principal Architect Sign-Off)*  
+**Gate Status:** **STOPPED AFTER SPRINT 1** *(Do not begin Sprint 2 until Principal Architect signs off on Sprint 1 and authorizes Sprint 2.)*  
 **Authoritative Architecture:** [docs/MASTER_ARCHITECTURE.md](docs/MASTER_ARCHITECTURE.md)
 
 ---
@@ -44,10 +44,11 @@
 - [x] Scaffold modular `backend/` package structure, configuration (`pydantic-settings`), `.env.example`, and structured JSON logging with secret redaction
 - [x] Create FastAPI application with `/api/v1/health` and `/api/v1/health/ready` endpoints
 - [x] Implement Pydantic v2 domain contracts (`InstrumentId`, `CapabilityTier` [`OHLCV`, `L1`, `L2`, `L3`], `DataCapabilityProfile`, `ProviderEntitlement`, `VirtualOnly`, `CapabilityError`, `OptionChainCadence`)
-- [x] Create `docker-compose.yml` for PostgreSQL + TimescaleDB (`timescale/timescaledb:latest-pg16`)
+- [x] Create `docker-compose.yml` for PostgreSQL + TimescaleDB (`timescale/timescaledb:2.20.3-pg16` pinned stable image)
 - [x] Configure SQLAlchemy + Alembic and create initial migration (`20261207_0001_initial_sprint1_foundation.py`) covering 12 foundational tables
-- [x] Set up Pytest foundation (`25 passed` across config/logging, domain contracts, fail-closed capability gating, virtual-only isolation, health endpoints, and SQLite Alembic upgrade/downgrade roundtrip), plus `ruff check` and `mypy` (`0 issues`)
-- [ ] Start live PostgreSQL + TimescaleDB container via `docker compose up -d` and execute `uv run alembic upgrade head` against live TimescaleDB *(blocked on host: Docker Desktop is not installed on this Windows machine)*
+- [x] Enforce fail-closed PostgreSQL readiness when TimescaleDB extension is absent (HTTP 503 / `unhealthy`) and update `README.md` status
+- [x] Set up Pytest foundation (`27 passed` across config/logging, domain contracts, fail-closed capability gating, virtual-only isolation, health/PostgreSQL-TimescaleDB readiness mocks, and SQLite Alembic upgrade/downgrade roundtrip), plus `ruff check .` and `mypy backend` (`0 issues`)
+- [x] Start live PostgreSQL + TimescaleDB container via `docker compose up -d` (`5433 -> 5432` healthy), verify Windows Python connection to `127.0.0.1:5433`, and execute `uv run alembic upgrade head` applying migration `20261207_0001`
 - [ ] **GATE:** Principal Architect Sprint 1 sign-off & Sprint 2 authorization.
 
 ---

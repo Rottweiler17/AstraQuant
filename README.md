@@ -62,4 +62,6 @@
 
 ## Project Status
 
-Currently in **Sprint 0 (Requirements Preservation Audit & Documentation Organization — Awaiting Architect Authorization)**. Zero application code has been created; Sprint 1 implementation will not begin until authorized.
+- **Sprint 0:** Approved (authoritative architecture, specifications, ADRs 001–005, and requirements traceability audit completed).
+- **Sprint 1:** Implemented and live PostgreSQL/TimescaleDB connectivity (`127.0.0.1:5433` -> container `5432`) and initial Alembic migration (`20261207_0001`) verified; awaiting Principal Architect sign-off.
+- **Sprint 2:** Not authorized.

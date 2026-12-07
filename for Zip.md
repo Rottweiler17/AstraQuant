@@ -1,0 +1,184 @@
+# AstraQuant — Safe Snapshot ZIP Packaging Script
+
+Run the following PowerShell script from the repository root (`D:\Trading\AstraQuant`) to create a clean, portable ZIP snapshot without secrets, virtual environments, IDE config, caches, logs, local databases, market data dumps, or nested ZIP archives.
+
+```powershell
+$ErrorActionPreference = "Stop"
+
+$sourceRoot = (Resolve-Path "D:\Trading\AstraQuant").Path
+$destZip    = "D:\Trading\AstraQuant_Sprint1.zip"
+$destZipFull = [System.IO.Path]::GetFullPath($destZip)
+
+# Directories excluded at ANY depth (never descended into)
+$excludedDirs = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
+@(
+    ".git",
+    ".venv",
+    "venv",
+    "env",
+    ".vscode",
+    ".idea",
+    "__pycache__",
+    ".pytest_cache",
+    ".mypy_cache",
+    ".ruff_cache",
+    "node_modules",
+    ".next",
+    "out",
+    "dist",
+    "build",
+    "htmlcov",
+    "logs",
+    "data",
+    "pgdata"
+) | ForEach-Object { [void]$excludedDirs.Add($_) }
+
+# Exact filenames excluded at ANY depth
+$excludedFiles = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
+@(
+    ".env",
+    ".coverage",
+    ".DS_Store",
+    "Thumbs.db"
+) | ForEach-Object { [void]$excludedFiles.Add($_) }
+
+# Extensions excluded at ANY depth
+$excludedExtensions = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
+@(
+    ".pyc",
+    ".pyo",
+    ".pyd",
+    ".pem",
+    ".key",
+    ".log",
+    ".db",
+    ".sqlite",
+    ".sqlite3",
+    ".duckdb",
+    ".wal",
+    ".parquet",
+    ".csv",
+    ".gz",
+    ".zip",
+    ".tsbuildinfo"
+) | ForEach-Object { [void]$excludedExtensions.Add($_) }
+
+function Test-ShouldExcludeFile {
+    param(
+        [System.IO.FileInfo]$File,
+        [string]$DestZipFullPath
+    )
+
+    if ([string]::Equals($File.FullName, $DestZipFullPath, [System.StringComparison]::OrdinalIgnoreCase)) {
+        return $true
+    }
+
+    $name = $File.Name
+    if ($excludedFiles.Contains($name)) {
+        return $true
+    }
+
+    # Exclude all .env.* files EXCEPT .env.example
+    if ($name -like ".env.*" -and -not [string]::Equals($name, ".env.example", [System.StringComparison]::OrdinalIgnoreCase)) {
+        return $true
+    }
+
+    # Exclude Node debug logs and coverage shards
+    if ($name -like "npm-debug.log*" -or $name -like "yarn-debug.log*" -or $name -like "pnpm-debug.log*" -or $name -like ".coverage.*") {
+        return $true
+    }
+
+    if ($excludedExtensions.Contains($File.Extension)) {
+        return $true
+    }
+
+    return $false
+}
+
+function Get-SafePackageFiles {
+    param(
+        [string]$DirectoryPath,
+        [string]$DestZipFullPath
+    )
+
+    $dirInfo = [System.IO.DirectoryInfo]::new($DirectoryPath)
+
+    foreach ($file in $dirInfo.GetFiles()) {
+        if (-not (Test-ShouldExcludeFile -File $file -DestZipFullPath $DestZipFullPath)) {
+            $file
+        }
+    }
+
+    foreach ($subDir in $dirInfo.GetDirectories()) {
+        if ($excludedDirs.Contains($subDir.Name) -or $subDir.Name -like "*.egg-info") {
+            continue
+        }
+        Get-SafePackageFiles -DirectoryPath $subDir.FullName -DestZipFullPath $DestZipFullPath
+    }
+}
+
+Add-Type -AssemblyName System.IO.Compression
+Add-Type -AssemblyName System.IO.Compression.FileSystem
+
+if (Test-Path $destZipFull) {
+    Remove-Item -Path $destZipFull -Force
+}
+
+$filesToZip = @(Get-SafePackageFiles -DirectoryPath $sourceRoot -DestZipFullPath $destZipFull)
+
+$archive = [System.IO.Compression.ZipFile]::Open($destZipFull, [System.IO.Compression.ZipArchiveMode]::Create)
+try {
+    foreach ($file in $filesToZip) {
+        $relPath = $file.FullName.Substring($sourceRoot.Length).TrimStart('\', '/').Replace('\', '/')
+        [void][System.IO.Compression.ZipFileExtensions]::CreateEntryFromFile(
+            $archive,
+            $file.FullName,
+            $relPath,
+            [System.IO.Compression.CompressionLevel]::Optimal
+        )
+    }
+}
+finally {
+    $archive.Dispose()
+}
+
+# Validate generated ZIP contents
+$verifyArchive = [System.IO.Compression.ZipFile]::OpenRead($destZipFull)
+try {
+    $entries = @($verifyArchive.Entries | ForEach-Object { $_.FullName })
+    $forbidden = @(
+        $entries | Where-Object {
+            $_ -match '(^|/)(\.git|\.venv|venv|env|\.vscode|\.idea|__pycache__|\.pytest_cache|\.mypy_cache|\.ruff_cache|node_modules|\.next|out|dist|build|htmlcov|logs|data|pgdata)(/|$)' -or
+            $_ -match '(^|/)\.env$' -or
+            ($_ -match '(^|/)\.env\.[^/]+$' -and $_ -notmatch '(^|/)\.env\.example$') -or
+            $_ -match '\.(pyc|pyo|pyd|pem|key|log|db|sqlite|sqlite3|duckdb|wal|parquet|csv|gz|zip|tsbuildinfo)$'
+        }
+    )
+
+    if ($forbidden.Count -gt 0) {
+        throw "Forbidden entries detected in ZIP: $($forbidden -join ', ')"
+    }
+
+    $required = @(
+        ".env.example",
+        "pyproject.toml",
+        "uv.lock",
+        "backend/app/main.py",
+        "backend/app/db/migrations/versions/20261207_0001_initial_sprint1_foundation.py",
+        "docs/MASTER_ARCHITECTURE.md"
+    )
+    foreach ($req in $required) {
+        if ($entries -notcontains $req) {
+            throw "Required entry missing from ZIP: $req"
+        }
+    }
+
+    Write-Output "ZIP_CREATED: $destZipFull"
+    Write-Output "TOTAL_ENTRIES: $($entries.Count)"
+    Write-Output "FORBIDDEN_ENTRIES: 0"
+    Write-Output "ZIP_SIZE_BYTES: $((Get-Item $destZipFull).Length)"
+}
+finally {
+    $verifyArchive.Dispose()
+}
+```

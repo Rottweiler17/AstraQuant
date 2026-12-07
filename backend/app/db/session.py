@@ -50,16 +50,23 @@ def check_database_health(engine: Engine | None = None) -> dict[str, Any]:
         with target_engine.connect() as conn:
             conn.execute(text("SELECT 1"))
             dialect = conn.dialect.name
-            timescaledb_installed = False
             if dialect == "postgresql":
                 ext = conn.execute(
                     text("SELECT extversion FROM pg_extension WHERE extname = 'timescaledb'")
                 ).scalar_one_or_none()
-                timescaledb_installed = ext is not None
+                if ext is None:
+                    logger.warning("PostgreSQL responded but TimescaleDB extension is missing")
+                    return {
+                        "status": "unhealthy",
+                        "dialect": dialect,
+                        "timescaledb_installed": False,
+                        "timescaledb_version": None,
+                        "error": "TimescaleDBExtensionMissing",
+                    }
                 return {
                     "status": "ok",
                     "dialect": dialect,
-                    "timescaledb_installed": timescaledb_installed,
+                    "timescaledb_installed": True,
                     "timescaledb_version": ext,
                 }
             return {

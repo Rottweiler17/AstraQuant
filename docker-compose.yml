@@ -1,6 +1,7 @@
 services:
   timescaledb:
-    image: timescale/timescaledb:latest-pg16
+    # Pinned stable TimescaleDB 2.20.3 on PostgreSQL 16 (replaces floating latest-pg16)
+    image: timescale/timescaledb:2.20.3-pg16
     container_name: astraquant_timescaledb
     restart: unless-stopped
     environment:
@@ -8,7 +9,7 @@ services:
       POSTGRES_USER: ${POSTGRES_USER:-astraquant_dev}
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-change_me_local_only}
     ports:
-      - "${POSTGRES_PORT:-5432}:5432"
+      - "${POSTGRES_PORT:-5433}:5432"
     volumes:
       - astraquant_pgdata:/var/lib/postgresql/data
     healthcheck:

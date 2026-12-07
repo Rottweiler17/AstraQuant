@@ -31,7 +31,7 @@ class Settings(BaseSettings):
 
     database_url: SecretStr = Field(
         default=SecretStr(
-            "postgresql+psycopg://astraquant_dev:change_me_local_only@localhost:5432/astraquant"
+            "postgresql+psycopg://astraquant_dev:change_me_local_only@localhost:5433/astraquant"
         )
     )
     db_echo: bool = False
