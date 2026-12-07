@@ -1,33 +1,34 @@
 # ADR-002: Hybrid Order-Flow Data Model & Fidelity Separation
 
-- **Status:** Proposed (Sprint 0)
+- **Status:** Accepted (Updated in Sprint 0 Architect Review)
 - **Date:** 2026-12-07
-- **Deciders:** AstraQuant Architecture Team
+- **Deciders:** Principal Architect & AstraQuant Engineering
 
 ---
 
 ## Context
 
 Complete order-flow research—footprint charts, bid/ask delta, CVD, absorption, exhaustion, large trades, liquidity heatmaps, order-book analytics, and volume profiles (POC, VAH, VAL, HVN, LVN)—places competing demands on storage and compute:
-- High-frequency tick trades and L2 order-book snapshots across NIFTY/BANKNIFTY futures and active option strikes can generate tens of millions of rows per month, which bloat standard row-oriented relational tables and slow down OLTP metadata queries.
-- Meanwhile, the Next.js frontend requires sub-second retrieval of OHLCV bars, pre-aggregated footprint bars, and session profiles, while quantitative researchers need fast vectorized scans over multi-month tick/L2 histories.
-- Additionally, different order-flow datasets have fundamentally different observability (e.g., native exchange aggressor vs. Lee-Ready heuristic; 20-level L2 depth vs. trade-only L1 vs. OHLCV).
+- High-frequency trade prints, `L2` depth snapshots, `L3` order-by-order events, and sub-minute option chains generate dense multi-million-row archives that bloat relational OLTP tables.
+- Meanwhile, research terminals need fast retrieval of `OHLCV` bars, baseline `1m` option chains, pre-computed footprint/profile summaries, and event records.
+- Feeds vary across `OHLCV`, `L1`, `L2`, and `L3` tiers, requiring strict distinction between observed vs. inferred metrics and snapshot vs. event-derived heatmaps.
 
 ## Decision
 
 1. **Hybrid Storage Split:**
-   - **Apache Parquet + Embedded DuckDB (via Polars/PyArrow):** Authoritative archive for raw/canonical `tick_trades` and `l2_orderbook_snapshots`, partitioned by `venue/symbol/year/month/day`. DuckDB executes vectorized SQL directly over Parquet without requiring a separate distributed cluster.
-   - **PostgreSQL + TimescaleDB:** Stores canonical `ohlcv_bars`, pre-computed `footprint_bars`, `option_chain_snapshots`, `data_sources`, and relational metadata for fast API/UI serving.
+   - **Apache Parquet + Embedded DuckDB (via Polars/PyArrow):** Authoritative immutable archive for `tick_trades`, `l2_orderbook_snapshots`, `l3_orderbook_events`, and dense sub-minute option chains, partitioned by `venue/symbol/year/month/day`.
+   - **PostgreSQL + TimescaleDB:** Stores canonical `ohlcv_bars`, baseline `1m`/`5m` `option_chain_snapshots`, `footprint_bars`, `volume_profiles`, `cvd_series`, `order_flow_events`, `data_capability_profiles`, `provider_entitlements`, `data_quality_events`, and relational metadata.
 
-2. **Uniform Fidelity & Provenance Model on Every Order-Flow Artifact:**
-   - Every computed `footprint_bars` row and analytical response records:
-     - `aggressor_inferred: bool` and `inference_method` (`OBSERVED`, `QUOTE_RULE`, `LEE_READY`, `TICK_RULE`)
-     - `profile_fidelity` (`EXACT_TICK` vs `INFERRED_COARSE`)
-     - `absorption_mode` (`FULL_DEPTH_BACKED` vs `PROXY_NO_DEPTH`)
-   - Liquidity Heatmaps and Order-Book Imbalance (`OBI`) strictly require `L2_MBP` or `L3_MBO` records and are **never** backfilled or approximated from OHLCV or trade-only streams.
+2. **Uniform Provenance & Fidelity Preservation:**
+   - Trade classifications preserve `BUY` / `SELL` / **`UNKNOWN`** without silently coercing unknown volume into buy/sell.
+   - Every footprint, volume profile, CVD, and event output records `data_capability_level` (`OHLCV`, `L1`, `L2`, `L3`), `aggressor_inferred`, `inference_method`, and `calculation_version`.
+   - `L2` snapshot heatmaps and `L3` event-derived heatmaps are strictly separated and labeled; sequence gaps immediately invalidate reconstructed `L3`/`L2` book state until resynchronized.
+
+3. **Option-Chain Baseline & Extensibility:**
+   - `1m` snapshots serve as the initial research baseline, with schema support (`cadence_sec`) for `5m` and sub-minute snapshots preserving `instrument_id`, `expiry_date`, `strike_price`, `contract_type` (`CE`/`PE`), `ts_exchange_utc`, `ts_receipt_utc`, and `source_id`.
 
 ## Consequences
 
-- **Positive:** Keeps PostgreSQL lean and fast for UI queries; provides high-speed columnar research via DuckDB/Polars with minimal infrastructure (no Kafka, ClickHouse, or Redis needed initially); prevents misinterpreting heuristic order flow as exchange-observed flow.
-- **Negative:** Requires maintaining schema alignment between Parquet files and PostgreSQL `ingestion_batches` metadata, plus a deterministic cache/pre-aggregation step for UI footprint bars.
-- **Mitigation:** Centralize Parquet read/write and `ingestion_batches` registration in a single storage module validated by integration tests.
+- **Positive:** Keeps PostgreSQL fast for UI/metadata queries while DuckDB/Polars scan dense Parquet archives with minimal infrastructure; preserves complete provenance and prevents snapshot/event confusion.
+- **Negative:** Requires synchronized batch metadata (`ingestion_batches`) linking Parquet partitions to PostgreSQL provenance records.
+- **Mitigation:** Centralize Parquet registration and QA checks in a single storage module validated by Pytest integration tests.

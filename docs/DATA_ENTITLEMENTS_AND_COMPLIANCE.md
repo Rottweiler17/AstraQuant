@@ -1,62 +1,56 @@
 # AstraQuant — Data Entitlements & Compliance Policy
 
-**Status:** Draft (Sprint 0 — Awaiting Review & Approval)  
-**Scope:** Market-Data Permissions, Licensing Boundaries, Broker API Limitations, and Regulatory Hygiene
+**Status:** Draft (Consolidated Sprint 0 — Awaiting Architect Sign-Off)  
+**Scope:** Vendor-Independent Entitlement Enforcement, Provider Verification Rules, Broker API Limitations, and Regulatory Hygiene
 
 ---
 
-## 1. Purpose
+## 1. Purpose & Vendor-Independence Rule
 
-Quantitative and order-flow research platforms frequently fail or incur compliance risk when teams assume that retail broker APIs provide institutional-grade historical data or unrestricted redistribution rights. This document defines what different data tiers legally and technically supply, what they **cannot** supply, and how AstraQuant enforces those boundaries in code.
+AstraQuant does **not** commit to any specific market-data vendor or retail broker API prior to verifying:
+1. **Actual data capabilities** (`OHLCV`, `L1`, `L2`, or `L3`—strictly distinguishing `L2` depth snapshots from `L3` order-by-order events).
+2. **Historical coverage depth** (candles vs. ticks vs. depth vs. expired options contracts).
+3. **API rate limits, WebSocket throttling, and sequence guarantees.**
+4. **Contractual licensing, storage retention, simulation, and display/redistribution permissions.**
 
----
-
-## 2. Market-Data Provider Landscape (NSE India & Global)
-
-### 2.1 Official Exchange Historical Data (NSE Data & Analytics / DotEx)
-- **Capabilities:**
-  - Tick-by-Tick (TBT) / Order & Trade dumps (`L3_MBO`) contain individual order additions, modifications, cancellations, and trades with exchange sequence numbers and high-resolution timestamps.
-  - Official EOD Bhavcopy, contract master, lot-size circulars, and historical 1-minute/snapshot products.
-- **Constraints & Compliance:**
-  - Subject to formal licensing agreements, high commercial cost (especially multi-year NFO TBT archives), and **strict non-redistribution** clauses unless specifically licensed for display/distribution.
-  - Requires secure local storage and access controls ensuring raw vendor files are never exposed publicly.
-
-### 2.2 Authorized Commercial Data Vendors (India & Global)
-- **Capabilities:** Depending on contract tier, vendors (e.g., authorized NSE data redistributors for India; Databento/Polygon/exchange feeds for future global markets) may offer historical `1m` OHLCV, `1s` snapshots, option chain snapshots, or L1/L2 tick archives.
-- **Verification Required Before Ingestion:**
-  - Does the vendor supply **true individual trades**, or **1-second/snapshot sampled last-traded prices**?
-  - Does the vendor supply **exchange-tagged aggressor side**, or must aggressor side be inferred?
-  - How many **L2 depth levels** are preserved historically (0, 5, 20), and at what **snapshot interval**?
-  - What are the exact **retention** and **redistribution** terms?
-
-### 2.3 Retail Broker APIs (e.g., Zerodha Kite Connect, Upstox, Dhan, Fyers, ICICI Breeze, etc.)
-- **Explicit Technical Limitations (Do NOT Assume Otherwise):**
-  1. **No Complete Historical Tick-by-Tick Trades:** Retail broker REST APIs generally return historical **OHLCV candles** (e.g., `1m`, `5m`, `1d`)—not raw historical trade prints or exchange sequence IDs.
-  2. **No Historical L2/L3 Order-Book Logs:** Retail broker APIs do not provide historical order-book depth replays.
-  3. **Live WebSocket Throttling & Packet Drops:** Live broker WebSockets typically broadcast **throttled snapshots** (e.g., ~1 update/sec or coalesced ticks with top 5—sometimes 20—depth levels), not every exchange matching event. Inter-snapshot trades and spoofed/cancelled resting orders are unobserved.
-  4. **No Native Aggressor Flag:** Most retail feeds omit trade aggressor direction; any delta computed from live ticks must be tagged `INFERRED`.
-- **Regulatory & Terms-of-Service Boundaries:**
-  - Many Indian retail broker APIs prohibit commercial redistribution of market data, multi-user SaaS re-broadcasting of broker feeds, or automated scraping of web terminals.
-  - In accordance with AstraQuant's **research-first, virtual-only** architecture, **broker execution/order APIs are never integrated**. Even for read-only research feeds, any broker-derived data must be explicitly tagged with its `EntitlementProfile`, restricted to personal/authorized internal research, and capability-gated to `OHLCV_1M` or `L2_SNAPSHOT_THROTTLED`.
+Before implementing any live or historical order-flow ingestion adapter, engineers must explicitly document and distinguish:
+- **Trades vs. Quotes**
+- **Observed Trade Aggressor Side vs. Inferred Aggressor Side**
+- **L2 Depth Snapshots vs. L3 Order-Book Events**
+- **Historical Candles vs. Historical Trades**
+- **Historical Trades vs. Historical Order Events**
+- **Current Verified Data Entitlement vs. Assumed Entitlement**
 
 ---
 
-## 3. Entitlement Enforcement in AstraQuant
+## 2. Market-Data Provider Landscape & Technical Reality
 
-Every `data_source` registered in PostgreSQL carries mandatory metadata:
+### 2.1 Official Exchange Historical Data (e.g., NSE Data & Analytics / DotEx)
+- **Potential Capabilities:** Tick-by-Tick (`L3` MBO) order and trade dumps with sequence numbers and high-resolution timestamps, plus official EOD Bhavcopy, contract master, and circular history.
+- **Compliance Constraints:** Commercial licensing costs, strict non-redistribution clauses, and local security/retention obligations.
 
-| Field | Purpose |
-| :--- | :--- |
-| `fidelity_tier` | `L3_MBO`, `L2_MBP`, `L1_TRADE`, `OHLCV_1S`, `OHLCV_1M`, `OHLCV_1D` |
-| `aggressor_native` | `true` only if feed provides exchange-sourced trade initiator side |
-| `depth_levels_max` | Maximum observed book levels (`0` if none) |
-| `snapshot_cadence_ms` | Nominal depth sampling interval (`0` if event-driven TBT) |
-| `redistribution_allowed` | `false` by default; blocks export/API sharing of raw licensed feeds |
-| `retention_limit_days` | Enforces automated purge jobs if a vendor agreement caps local caching |
-| `allowed_environments` | e.g., `LOCAL_RESEARCH_ONLY` vs `MULTI_USER_INTERNAL` |
+### 2.2 Authorized Commercial Data Vendors
+- **Potential Capabilities:** Depending on verified license tier, may supply historical `OHLCV`, `1m`/`5m`/sub-minute option chain snapshots, `L1` trades, or `L2` snapshots.
+- **Mandatory Pre-Ingestion Verification Checklist:**
+  - Are trades true individual fills or sampled snapshots?
+  - Is aggressor side natively emitted or must it be inferred (retaining `UNKNOWN` where ambiguous)?
+  - If depth is provided, is it `L2` snapshots ($k$ levels at interval $\Delta t$) or true sequenced `L3` order events?
+  - Does the license permit historical archival, backtesting, and virtual simulation?
 
-### Hard Runtime Guards
-1. **No Silent Feature Fabrication:** If `depth_levels_max == 0`, API endpoints for Liquidity Heatmap and L2 Order-Book Analytics return HTTP `422 Unprocessable Entity` with reason `CAPABILITY_NOT_SUPPORTED_BY_DATA_SOURCE`.
-2. **Export & UI Watermarking:** Data derived from non-redistributable sources cannot be exported via bulk public download endpoints.
-3. **No Unauthorized Scraping:** AstraQuant strictly forbids Playwright/Selenium terminal scraping, undocumented internal broker web-API reverse engineering, or bypassing vendor rate limits/auth controls.
-4. **Virtual-Only Compliance:** Zero SEBI algorithmic-execution approval is needed while AstraQuant remains strictly analytical and virtual-only—provided it **never** places, routes, or modifies orders on any broker or exchange.
+### 2.3 Retail Broker APIs (General Industry Reality)
+Before considering any retail broker API purely as a read-only research feed, verify and enforce these baseline realities:
+1. **No Complete Historical Tick Trades:** Retail broker REST APIs typically supply historical `OHLCV` candles—not historical individual trade prints or exchange sequence IDs.
+2. **No Historical `L2`/`L3` Order Books:** Retail broker APIs generally do not provide historical order-book depth replays or order-by-order event streams.
+3. **Throttled Live WebSockets:** Live WebSocket streams commonly coalesce updates into periodic snapshots (e.g., top 5 or 20 depth levels) rather than lossless `L3` event feeds; inter-snapshot cancellations and queue position changes are unobserved.
+4. **Terms-of-Service & Redistribution Limits:** Many retail broker agreements prohibit commercial redistribution, multi-user re-broadcasting, or scraping. **Broker order-placement/execution permissions are strictly excluded** across all AstraQuant environments.
+
+---
+
+## 3. Runtime Entitlement & Capability Enforcement
+
+Every dataset is governed by `data_capability_profiles` and `provider_entitlements`:
+- **Capability Enforcement:** Analytical endpoints validate `capability_tier` (`OHLCV`, `L1`, `L2`, `L3`) and fail closed (`CapabilityError` / HTTP `422`) when unsupported operations (e.g., `L3` queue reconstruction on `L2` snapshots, or `L2` heatmap on `OHLCV`) are requested.
+- **Entitlement Enforcement:**
+  - `permitted_storage`, `permitted_display`, `permitted_simulation`, and `redistribution_allowed` are checked before enabling storage archival, UI rendering, or virtual trading against a source.
+  - **Virtual-Trading Gate:** Virtual trading must **not** be enabled with any provider's data until its license and intended-use terms have been checked and `approval_status = 'APPROVED'`.
+- **Prohibited Actions:** Zero terminal scraping (Playwright/Selenium), zero bypassing vendor authentication/rate limits, and zero unauthorized storage or redistribution beyond agreement scope.

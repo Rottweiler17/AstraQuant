@@ -1,116 +1,109 @@
 # AstraQuant — Order-Flow Specification
 
-**Status:** Draft (Sprint 0 — Awaiting Review & Approval)  
+**Status:** Draft (Consolidated Sprint 0 — Awaiting Architect Sign-Off)  
 **Primary Initial Market:** NSE Index Futures & Options (`NIFTY`, `BANKNIFTY`)  
-**Core Mandate:** Strictly separate **Observed** market microstructure signals from **Inferred** approximations. Never fabricate unsupported metrics.
+**Core Mandate:** Strictly separate **Observed** market microstructure signals from **Inferred** approximations across four distinct capability tiers (`OHLCV`, `L1`, `L2`, `L3`). Never fabricate unsupported metrics or coerce `UNKNOWN` volume.
 
 ---
 
-## 1. Data Fidelity Tiers & Capability Gating
+## 1. Four-Tier Capability & Fidelity Matrix
 
-Every order-flow computation in AstraQuant takes an explicit `DataFidelityTier` and outputs provenance metadata alongside its numeric result.
+Every order-flow computation validates the active dataset's `DataCapabilityProfile` before execution and emits `data_capability_level`, `is_inferred`, `inference_method`, and `calculation_version`.
 
-| Fidelity Tier | Typical Source | Trade Prints | Aggressor Side | Resting Depth | Supported Order-Flow Features |
+| Capability Tier | Observed Feed Inputs | Trade Aggressor Side | Resting Depth / Book Events | Supported Features | Explicitly Unavailable (`UNAVAILABLE`) |
 | :--- | :--- | :--- | :--- | :--- | :--- |
-| **`L3_MBO`** | Exchange TBT / MBO historical dumps (e.g., NSE TBT) | Full individual fills + seq IDs | **Observed** (order arrival/match side) | **Observed** (individual order add/mod/cancel) | All features at `FULL_OBSERVED` fidelity |
-| **`L2_MBP`** | Authorized L2 market-by-price feed + tick trades | Individual or sub-second trades | **Observed** (if flagged) or **Inferred** (quote/tick rule) | **Observed** (top $N$ price levels, e.g. 5 or 20 levels) | Footprint, Delta/CVD, Volume Profile, L2 OBI/Slope, Heatmap (within $N$ levels), Absorption (depth-backed if cadence $\le$ 500ms) |
-| **`L1_TRADE`** | Tick trade + BBO quotes (no depth book) | Individual or batched trades | **Inferred** (Lee-Ready / Quote / Tick rule) | BBO only (Level 1) | Volume Profile, Inferred Footprint/Delta/CVD (flagged `is_inferred=True`), Large Trade prints; **Heatmap & L2 OBI disabled** |
-| **`OHLCV_1S` / `OHLCV_1M`** | Standard bar archives / retail broker history | None (aggregated bars) | Unavailable | Unavailable | Bar-approximated Volume Profile (`INFERRED_COARSE`); **Footprint, Delta, CVD, Absorption, Exhaustion, Large Trades, L2 Analytics, Heatmap disabled** |
+| **`OHLCV`** | Aggregated candles (`1s`/`1m`/`5m`/`1d`), volume, optional OI | Unavailable | Unavailable | Coarse bar-approximated Volume Profile (`INFERRED_COARSE`), price structure | Footprint, Delta/CVD, Large Trade prints, Sweeps, Absorption, Exhaustion, L2 OBI, Heatmaps, Queue analysis |
+| **`L1`** | Individual trade prints and/or Best Bid/Ask (`BBO`) quotes | **Observed** only if natively supplied; otherwise **Inferred** (Quote/Lee-Ready/Tick) with **`UNKNOWN`** retained | BBO only (Level 1) | Exact-tick Volume Profile; Footprint, Delta/CVD (`is_inferred` tagged), Large Trades, price-volume proxy Absorption/Exhaustion | L2 Depth Imbalance (`OBI`), Book Slope, Multi-level Liquidity Heatmap, Resting Add/Cancel tracking, Queue reconstruction |
+| **`L2`** | Multi-level Market-by-Price (`MBP`) depth snapshots ($k$ levels) + trade prints | **Observed** (if flagged) or **Inferred** (`UNKNOWN` retained) | **Observed depth snapshots** (top $k$ price levels at snapshot cadence) | Everything in `L1` + Spread, $k$-level `OBI`, Microprice, Book Slope, **Snapshot-Based Liquidity Heatmap**, depth-backed Absorption (if cadence $\le 500\text{ms}$) | Order-by-order queue reconstruction, true inter-snapshot add/cancel tracking, individual order lifetime, L3 event replay |
+| **`L3`** | Sequenced Market-by-Order (`MBO`) event stream (`NEW`/`MOD`/`CANCEL`/`TRADE`) + sequence IDs | **Observed** (exact match-event order arrival/side) | **Observed order-by-order events** | Full book reconstruction, queue & liquidity persistence, true additions/cancellations/pulling, **Event-Derived Liquidity Heatmap** & replay | Invalidated immediately if feed exhibits sequence gaps or incomplete licensing |
 
-### Global Rule on Broker Feeds
-Retail broker APIs frequently throttle WebSocket depth snapshots (e.g., 1-second snapshots of top 5 levels) and omit historical trade prints or historical L2 depth entirely. Where a source only provides throttled snapshots or aggregated bars, AstraQuant automatically restricts the UI and research engine to the verified tier.
+### Global Guardrails
+1. **No Provider Presumption:** Do not assume any broker or vendor API supplies historical `L1` trades, `L2` snapshots, or `L3` events until its actual coverage, throttling, and license are verified.
+2. **Preserve `UNKNOWN` Side:** Never silently convert unclassifiable (`UNKNOWN`) trade volume into buy or sell volume. Footprint bars and CVD series must preserve `buy_volume`, `sell_volume`, and `unknown_volume`.
+3. **Sequence-Gap Invalidation:** If an `L3` (or sequenced `L2`) stream suffers a sequence gap, mark the reconstructed book degraded/invalidated until a verified snapshot resynchronization occurs.
 
 ---
 
-## 2. Indian Index Derivatives Microstructure Context (NSE NFO)
+## 2. Module Layout & Indian Index Derivatives Context (NSE NFO)
 
-Order-flow calculations for `NIFTY` and `BANKNIFTY` must respect exchange-specific mechanics:
-- **Tick Size:** Standard ₹0.05 (configurable per instrument and date via `InstrumentMaster`).
-- **Lot Size:** Quantity is measured in **units/shares** internally and normalized by historical contract **lot size** (which NSE periodically revises) when computing contract counts and large-trade thresholds.
-- **Trading Sessions (IST / `Asia/Kolkata`):**
-  - Pre-open / Call Auction: 09:00–09:08 (excluded from continuous order-flow bars unless explicitly requested for auction studies).
-  - Continuous Trading: 09:15–15:30.
-  - Closing Session / Settlement computation window (15:00–15:30 VWAP effects on expiry days).
-- **Contract Rollover:** Continuous futures order-flow charts must explicitly specify roll methodology (front-month unadjusted vs. ratio/back-adjusted price with raw unadjusted volume/delta) and reset or tag CVD across roll boundaries.
+### 2.1 Recommended Module Layout (`services/orderflow/`)
+```text
+services/orderflow/
+├── ingestion/        # trade_normalizer.py, book_normalizer.py, sequence_validator.py, data_quality.py
+├── classification/   # aggressor_classifier.py, trade_size_classifier.py
+├── footprint/        # footprint_builder.py, imbalance_detector.py, delta_calculator.py
+├── volume_profile/   # profile_builder.py, value_area.py, poc.py, hvn_lvn.py
+├── cvd/              # cvd_calculator.py, divergence_detector.py
+├── absorption/       # absorption_detector.py, exhaustion_detector.py
+├── liquidity/        # depth_analyzer.py, liquidity_tracker.py, heatmap_builder.py
+├── large_trades/     # trade_anomaly_detector.py, cluster_detector.py
+├── events/           # event_classifier.py, event_registry.py
+└── tests/
+```
+
+### 2.2 NSE NFO Microstructure Rules
+- **Tick Size:** Resolved dynamically from `InstrumentMaster` (e.g., ₹0.05 standard for NIFTY/BANKNIFTY futures/options; never hardcoded).
+- **Lot Size:** Quantities are stored in units/shares and normalized by point-in-time historical `lot_size` (`lot_size_history`).
+- **Trading Sessions (`Asia/Kolkata` displayed; UTC stored internally):**
+  - Pre-open / Call Auction: 09:00–09:08 IST (excluded from continuous order-flow bars unless running auction studies).
+  - Continuous Trading: 09:15–15:30 IST.
+  - Closing VWAP window: 15:00–15:30 IST.
+- **Contract Integrity:** Never mix distinct futures contracts or option strikes/expiries in a single Volume Profile or CVD series without an explicit, versioned aggregation/roll rule.
 
 ---
 
 ## 3. Component Specifications
 
-### 3.1 Aggressor Side Classification (Foundation for Footprint, Delta, CVD)
-1. **Observed (`OBSERVED`):** Used when the data feed explicitly provides buyer/seller-initiated side or reconstructs exact match events from L3 MBO order IDs (`buyer_order_id` timestamp vs `seller_order_id` timestamp).
+### 3.1 Aggressor Side Classification (`BUY` / `SELL` / `UNKNOWN`)
+1. **Observed (`OBSERVED`):** Feed explicitly emits initiator side or `L3` match events establish passive vs. aggressive order timestamps (`seq_id`).
 2. **Inferred (`INFERRED_QUOTE_RULE` / `INFERRED_LEE_READY` / `INFERRED_TICK_RULE`):**
-   - *Quote Rule (requires synchronized BBO):* Trade price $\ge$ Best Ask $\implies$ Buy-initiated (`+1`); Trade price $\le$ Best Bid $\implies$ Sell-initiated (`-1`); midpoint trades fall back to Tick Rule.
-   - *Tick Rule (fallback when BBO unavailable):* Uptick ($\Delta P > 0$) $\implies$ Buy; Downtick ($\Delta P < 0$) $\implies$ Sell; zero-tick inherits last non-zero tick direction.
-   - **Mandatory Flag:** Output records carry `aggressor_is_inferred = True` and `aggressor_method`.
+   - *Quote Rule:* Trade price $\ge$ Best Ask $\implies$ `BUY`; Trade price $\le$ Best Bid $\implies$ `SELL`; midpoint/uncrossed ambiguity $\implies$ `LEE_READY` tick fallback or `UNKNOWN`.
+   - *Tick Rule:* Uptick $\implies$ `BUY`; Downtick $\implies$ `SELL`; initial zero-tick or stale quote $\implies$ `UNKNOWN`.
+   - **Mandatory Provenance:** Persist `aggressor_is_inferred = True`, `classification_method`, `confidence`, and `reference_bid`/`reference_ask`.
 
-### 3.2 Footprint Bars
-- **Definition:** A 2D matrix per time/volume/tick bar partitioning volume by discrete price level $p$ (or configurable tick-aggregation step $k \times \text{tick\_size}$) into `bid_volume(p)` (sell-aggressor fills hitting bids) and `ask_volume(p)` (buy-aggressor fills lifting offers).
-- **Derived Metrics per Level:**
-  - `level_total_volume(p) = bid_volume(p) + ask_volume(p)`
-  - `level_delta(p) = ask_volume(p) - bid_volume(p)`
-  - **Diagonal Imbalance:** Compares `ask_volume(p)` against `bid_volume(p - k·tick)` (and `bid_volume(p)` against `ask_volume(p + k·tick)`). Flagged when ratio $\ge R_{\text{imb}}$ (default `3.0`) and minimum volume threshold $V_{\min}$ is met.
-  - **Stacked Imbalance:** $\ge N_{\text{stack}}$ (default `3`) consecutive price levels exhibiting same-direction diagonal imbalance.
-- **Minimum Tier:** `L1_TRADE` (with inferred warning) or `L2_MBP`/`L3_MBO`.
+### 3.2 Footprint Bars (`L1`+)
+- 2D matrix per timeframe/aggregation bar mapping tick-aligned price steps $p$ to `bid_volume(p)` (sell-aggressor), `ask_volume(p)` (buy-aggressor), `unknown_volume(p)`, and `delta(p) = ask_volume(p) - bid_volume(p)`.
+- **Imbalance & Stacked Imbalance:** Configurable ratio $R_{\text{imb}}$ (default `3.0`) and minimum volume threshold $V_{\min}$ comparing diagonal levels (`ask(p)` vs `bid(p - k·tick)`), flagging $\ge N_{\text{stack}}$ (default `3`) consecutive imbalanced levels.
+- Every footprint bar references the exact source trades/events and records `classification_quality`, `source_coverage`, and `calculation_version`.
 
-### 3.3 Bid/Ask Delta & Cumulative Volume Delta (CVD)
-- **Bar Delta:** $\Delta_t = \sum_p (\text{ask\_volume}_t(p) - \text{bid\_volume}_t(p))$.
-- **Cumulative Volume Delta:** $\text{CVD}_t = \text{CVD}_{t-1} + \Delta_t$, with explicit session reset policy (`DAILY_SESSION_RESET` default at 09:15 IST, or `CONTINUOUS_CONTRACT`).
-- **Delta Ratio / Normalized Delta:** $\Delta_t / V_t \in [-1, 1]$.
-- **CVD Divergence Flags:** Deterministic comparison of local price swing highs/lows vs. CVD swing highs/lows over a lookback window $W$.
-- **Minimum Tier:** `L1_TRADE` (flagged inferred if aggressor is classified by heuristic).
+### 3.3 Bid/Ask Delta & Cumulative Volume Delta (`L1`+)
+- Tracks `buy_volume`, `sell_volume`, `unknown_volume`, `bar_delta`, `session_cvd` (reset at session open `09:15 IST`), configurable `anchored_cvd`, delta ratio, CVD momentum/acceleration, and deterministic price-vs-CVD divergence flags.
 
-### 3.4 Volume Profile (POC, VAH, VAL, HVN, LVN)
-- **Histogram Construction:** Aggregates volume across price bins $p_i$ over a defined scope (session, composite $N$-day, swing, or fixed bar range).
-  - *Exact:* Summed from tick trades (`L1_TRADE`+).
-  - *Coarse Approximation (`OHLCV_1S` / `OHLCV_1M`):* Uniform or triangular distribution across $[L, H]$ of each bar—explicitly tagged `profile_fidelity = INFERRED_COARSE`.
-- **Point of Control (POC):** $p_{\text{POC}} = \arg\max_{p_i} V(p_i)$ (tie-broken by proximity to profile midpoint).
-- **Value Area (VAH / VAL):** Standard 70% Value Area expansion algorithm:
-  1. Start with $S = \{p_{\text{POC}}\}$, cumulative volume $V_S = V(p_{\text{POC}})$.
-  2. Iteratively compare the combined volume of the next two price levels above the current upper bound vs. the next two price levels below the current lower bound; add whichever side has greater volume (or single level at boundary).
-  3. Stop when $V_S \ge 0.70 \times V_{\text{total}}$.
-  4. $\text{VAL} = \min(S)$, $\text{VAH} = \max(S)$.
-- **High Volume Nodes (HVN) & Low Volume Nodes (LVN):**
-  - Smooth $V(p)$ using a Gaussian kernel (bandwidth parameterized in ticks) to suppress tick noise.
-  - **HVN:** Local maxima of smoothed volume exceeding prominence & percentile thresholds (e.g., $\ge 75\text{th}$ percentile).
-  - **LVN:** Local minima between HVNs falling below threshold (e.g., $\le 25\text{th}$ percentile).
+### 3.4 Volume Profile & Auction Market Theory (`OHLCV` coarse / `L1`+ exact)
+- **Scopes:** Session, Developing Session, Fixed Range, Composite, Previous Session, Weekly, Monthly.
+- **Metrics:**
+  - **POC:** Price level maximizing volume (deterministic tie-break closest to range midpoint).
+  - **Value Area (`VAH`, `VAL`):** Configurable percentage (default `70%`) via standard iterative two-level expansion around POC; handles incomplete profiles deterministically.
+  - **HVN / LVN:** Local maxima/minima of Gaussian-smoothed volume profile with prominence & percentile thresholds.
+  - **Initial Balance & Value Area Migration:** Session opening range (configurable e.g. first 60m) and multi-session VA shift tracking.
+  - **Single-Print / Low-Volume Zones:** Enabled only when tick/trade resolution (`L1`+) supports it.
+- On `OHLCV` data, explicitly tag `profile_fidelity = INFERRED_COARSE`.
 
-### 3.5 Large Trades & Sweep Detection
-- **Large Trade Print:** Individual trade (or same-millisecond, same-aggressor, same-exchange-timestamp split fill if sequence IDs exist) where `quantity >= max(abs_threshold, rolling_percentile_threshold)`.
-- **Sweep Detection (Multi-Level Aggressive Execution):**
-  - Requires `L2_MBP` (high cadence) or `L3_MBO` or trade prints with exchange sequence IDs.
-  - Triggered when consecutive same-side fills occur within $\Delta t \le \tau_{\text{sweep}}$ (e.g., $\le 50\text{ms}$) across $\ge 2$ distinct price levels.
-  - **Disabled** on aggregated bar data or throttled snapshot feeds lacking individual print timestamps/sequence IDs.
+### 3.5 Large Trades & Clusters (`L1`+; Multi-Level Sweeps `L2`/`L3` or Sequenced `L1`)
+- Adaptive thresholds: relative trade size, rolling percentile, time-of-day normalization, trade clusters, transaction intensity, and price impact—never a single fixed contract threshold across all instruments, and never claiming every large print is "institutional."
 
-### 3.6 Absorption Detection
-- **Microstructure Concept:** Aggressive market orders hit a price zone heavily, yet price fails to advance/break through because passive limit orders absorb the flow and reload.
-- **Deterministic Criteria (Tier `L2_MBP` / `L3_MBO` — `FULL_OBSERVED`):**
-  1. High directional aggressive volume at boundary price zone $[p_0, p_0 \pm \delta]$ exceeding rolling $z$-score threshold ($z_{\text{vol}} \ge 2.0$).
-  2. Compressed price displacement relative to volume: $|\Delta P| / V_{\text{aggr}}$ below threshold.
-  3. L2 resting size at opposing side remains stable or increases (limit order replenishment/iceberg signature) during the aggressive burst.
-- **Degraded Mode (`L1_TRADE` — `INFERRED_PRICE_VOLUME_PROXY`):**
-  - Uses Criteria 1 and 2 plus subsequent bar rejection/reversal without claiming L2 limit replenishment was observed. Clearly labeled `absorption_mode = PROXY_NO_DEPTH`.
+### 3.6 Absorption & Exhaustion (`L2`/`L3` full; `L1` proxy-only)
+- **Absorption (Statistical Definition):** High directional aggressive flow at a price zone with compressed price progress, repeated trading, and (when `L2`/`L3` supports it) evidence of replenishing passive liquidity.
+- **Exhaustion (Statistical Definition):** Declining aggressive participation, reduced follow-through, weakening intensity, and failed continuation near key auction levels.
+- **Required Event Record:** `event_type`, `detection_timestamp`, `instrument_id`, `price_zone`, `evidence_json`, `threshold_config`, `data_capability_level`, `confidence`, `invalidation_condition`, and subsequent `order_flow_event_outcomes`. These are statistical event definitions, not proof of institutional intent.
 
-### 3.7 Exhaustion Detection
-- **Microstructure Concept:** Aggressive participation dries up at a price extreme after a directional move, leaving late buyers/sellers trapped with weak follow-through.
-- **Deterministic Criteria:**
-  1. Price tests a local swing extreme or Value Area / session high-low.
-  2. Aggressive volume & delta velocity decline sharply compared to prior impulse bars (e.g., $\Delta_t$ flips sign or $\text{volume\_at\_extreme} \ll \text{mean\_impulse\_volume}$).
-  3. If `L2_MBP`+ is available: opposing spread widens or supporting depth thins out prior to reversal.
-- **Minimum Tier:** `L1_TRADE` (degraded without L2 depth) or `L2_MBP`+.
+### 3.7 Order-Book Analytics & Liquidity Heatmap (`L2` Snapshot vs `L3` Event)
+- **Metrics (`L2`+):** Best bid/ask spread, $k$-level Depth Imbalance (`OBI`), bid/ask quantity distribution, depth-weighted mid-price, microprice (when required inputs exist), book slope/pressure, liquidity concentration, stale-book detection, and crossed/invalid-book detection. All derived metrics expose input data coverage and freshness.
+- **Order-Count Distribution & True Pulling/Adding (`L3` or order-count-enabled `L2`):** Resting additions, cancellations, queue persistence, and order lifetime require `L3` sequenced events; `L2` snapshots only measure **net depth change between snapshots**.
+- **Heatmap Distinction:** Snapshot-derived heatmaps (`L2`) and event-derived heatmaps (`L3`) must be labeled separately; un-sampled depth bands remain `UNOBSERVED`, and `OHLCV`/`L1` feeds disable heatmaps completely.
 
-### 3.8 Order-Book Analytics (`L2_MBP` / `L3_MBO` Only)
-- **Order Book Imbalance (OBI):**
-  $$\text{OBI}_k = \frac{\sum_{i=1}^{k} V_{\text{bid}, i} - \sum_{i=1}^{k} V_{\text{ask}, i}}{\sum_{i=1}^{k} V_{\text{bid}, i} + \sum_{i=1}^{k} V_{\text{ask}, i}} \in [-1, 1]$$
-  Computed across top $k \in \{1, 5, 10, 20\}$ levels (bounded by actual observed depth levels).
-- **Weighted Microprice:**
-  $$P_{\text{micro}} = \frac{P_{\text{bid},1} V_{\text{ask},1} + P_{\text{ask},1} V_{\text{bid},1}}{V_{\text{bid},1} + V_{\text{ask},1}}$$
-- **Book Slope / Depth Elasticity:** Linear regression slope of cumulative resting size vs. distance in ticks from mid-price.
-- **Resting Wall Persistence & Cancellation Rate:** Tracks stability of large resting orders across snapshots; true cancel vs. fill attribution requires `L3_MBO` (flagged as `NET_DEPTH_CHANGE_ONLY` on `L2_MBP`).
+---
 
-### 3.9 Liquidity Heatmap (`L2_MBP` / `L3_MBO` Only)
-- **Definition:** A 2D time $\times$ price raster storing observed resting bid/ask quantities $Q(t, p)$ from sequential L2 snapshots.
-- **Strict Constraints:**
-  - **NEVER** synthesized or extrapolated from OHLCV or trade-only data.
-  - Displays only the observed price depth window (e.g., top 5 or top 20 levels from mid-price); out-of-band price levels must be marked `UNOBSERVED` rather than zero-filled.
-  - Records snapshot cadence (`snapshot_interval_ms`) so researchers know whether transient spoofing/cancel events between snapshots may be missed.
+## 4. Order-Flow Acceptance Criteria (Pytest Verification Targets)
+
+1. A known trade dataset produces deterministic footprint bars.
+2. `buy_volume + sell_volume + unknown_volume == total_volume` reconciles across all footprint bars and CVD series.
+3. CVD resets at session boundaries and anchors deterministically.
+4. POC, VAH, and VAL match the documented algorithm (including tie-breaking and incomplete profiles).
+5. Tick-size bucketing works consistently across instruments.
+6. Stacked imbalance thresholds are configurable.
+7. Heatmap snapshots display only observed liquidity and remain disabled on `OHLCV`/`L1`.
+8. Book sequence gaps invalidate affected book state until resynchronization.
+9. Absorption and exhaustion events are deterministically reproducible from stored `evidence_json`.
+10. Provider disconnection and stale/missing feeds emit visible `data_quality_events` warnings and suspend affected event detection.
+11. Unsupported features fail closed (`CapabilityError` / HTTP `422`) and render as `UNAVAILABLE`.

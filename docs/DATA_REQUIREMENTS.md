@@ -1,63 +1,61 @@
 # AstraQuant — Data Requirements Specification
 
-**Status:** Draft (Sprint 0 — Awaiting Review & Approval)  
-**Scope:** Mapping every AstraQuant analytical feature to exact required inputs, granularity, historical retention, and observed-vs-inferred provenance.
+**Status:** Draft (Consolidated Sprint 0 — Awaiting Architect Sign-Off)  
+**Scope:** Feature-to-Data Contracts, Four-Tier Capabilities (`OHLCV`, `L1`, `L2`, `L3`), Option-Chain Cadence Baseline, and Data Quality Rules
 
 ---
 
-## 1. Core Principle: No Data, No Fake Signal
+## 1. Core Principle: Vendor-Independence & Explicit Provenance
 
-Every feature in AstraQuant declares a **Data Contract**. Before any query, backtest, or UI panel runs, the system checks whether the selected dataset satisfies the contract's minimum fields and granularity.
+AstraQuant defines canonical data requirements independently of any single broker or vendor. Before integrating any provider, its actual historical coverage, granularity, sequence guarantees, API limits, and licensing must be verified.
 
-We distinguish two data classes everywhere:
-- **Observed Data:** Directly emitted by the exchange or verified vendor feed (e.g., executed trade price, trade size, exchange timestamp, L2/L3 resting depth levels, official settlement price, open interest).
-- **Inferred / Derived Data:** Computed post-ingestion via mathematical models or heuristics (e.g., Lee-Ready aggressor side, Black-Scholes implied volatility, synthetic futures price, OHLCV-interpolated volume profile).
+Every incoming record preserves: `provider_id`, `exchange` (`venue`), `instrument_id`, `ts_exchange_utc`, `ts_receipt_utc`, `sequence_number` (if supplied), `data_type`, `data_quality_status`, and `raw_source_reference`.
+
+Every dataset distinguishes:
+- **Observed Data:** Directly emitted by the exchange or verified feed (e.g., trade price, trade size, exchange timestamp, sequence ID, L2 depth levels, L3 order events, open interest, settlement price).
+- **Inferred / Derived Data:** Computed post-ingestion (e.g., heuristic aggressor side, coarse OHLCV volume profiles, Black-76 implied volatility, computed Greeks, synthetic futures price).
 
 ---
 
-## 2. Feature-to-Data Matrix
+## 2. Feature-to-Data Capability Matrix
 
-| Feature Group | Specific Feature | Minimum Data Tier | Required Observed Fields | Inferred / Derived Fields | Minimum Granularity & History |
+| Feature Group | Specific Feature | Minimum Tier | Required Observed Fields | Inferred / Derived Fields | Granularity & Notes |
 | :--- | :--- | :--- | :--- | :--- | :--- |
-| **Instrument Master** | NIFTY / BANKNIFTY Futures & Options Metadata | Reference Master | `symbol`, `instrument_type`, `expiry_date`, `strike`, `tick_size`, `lot_size`, `exchange_calendar` | Continuous roll map, ATM strike series | Daily updates; full historical lot-size & expiry shifts |
-| **Order Flow (Core)** | Footprint Bars | `L1_TRADE` (degraded) / `L2_MBP` / `L3_MBO` | `ts_utc`, `price`, `qty` (+ `bbo` or `aggressor_side` for observed/quote-rule) | `aggressor_side` (if absent), `level_imbalance` | Individual trades or sub-second prints; $\ge$ 3–6 months for microstructure stats |
-| **Order Flow (Core)** | Bid/Ask Delta & CVD | `L1_TRADE`+ | `ts_utc`, `price`, `qty`, `session_id` | `aggressor_side` (if absent), cumulative sum | Individual trades |
-| **Order Flow (Profile)** | POC, VAH, VAL, HVN, LVN | `L1_TRADE` (exact) / `OHLCV_1M` (coarse) | `ts_utc`, `price`, `qty` (or `high`, `low`, `volume`) | Kernel density smoothing, value area bounds, coarse bin allocation | Tick trades preferred; `1m` OHLCV acceptable only with `INFERRED_COARSE` tag |
-| **Order Flow (Events)** | Large Trades & Sweeps | `L1_TRADE` (large) / `L2_MBP`+ (sweeps) | `ts_utc_ms/us`, `exchange_seq_id`, `price`, `qty` | Rolling percentile size threshold, multi-fill sweep grouping | Individual prints with monotonic sequence IDs |
-| **Order Flow (Events)** | Absorption & Exhaustion | `L2_MBP` (full) / `L1_TRADE` (proxy) | Trades + L2 resting `bid_qty[0..k]`, `ask_qty[0..k]` | Absorption score, price/volume compression ratio | $\le 500\text{ms}$ L2 snapshots + trades |
-| **Order Book** | OBI, Microprice, Slope, Liquidity Heatmap | `L2_MBP` / `L3_MBO` | `ts_utc`, `bid_px[0..k]`, `bid_qty[0..k]`, `ask_px[0..k]`, `ask_qty[0..k]` | OBI, microprice, book slope, depth delta | $\le 250\text{ms}$–$1\text{s}$ L2 depth snapshots; $k \ge 5$ (ideally $20+$) |
-| **Order Book** | Order Lifetime / True Cancel Rate | `L3_MBO` only | `order_id`, `event_type` (`NEW`/`MOD`/`CANCEL`/`TRADE`), `ts_ns/us` | Queue position estimates | Full NSE TBT / MBO event log |
-| **Derivatives & Quant** | Black-Scholes, IV Surface, Greeks | `OPTION_CHAIN_SNAP` + `OHLCV_1M` | `spot_px` / `fut_px`, `strike`, `expiry`, `opt_type`, `bid`/`ask` or `ltp`, `oi` | `implied_vol`, `delta`, `gamma`, `theta`, `vega`, `rho`, `synthetic_fut` | `1m` or `5m` chain snapshots; $\ge$ 2–5 years for vol regime studies |
-| **Quant Research** | Stats, Regression, Factors, Hurst, MC, VaR/ES | `OHLCV_1M` / `OHLCV_1D` | `ts_utc`, `open`, `high`, `low`, `close`, `volume`, `oi` | Log returns, rolling factors, Hurst $H$, VaR/ES | `1m` (intraday) & `1d` (multi-year: $\ge$ 5–10 years) |
-| **Backtesting & ML** | Event Studies, Walk-Forward, ML Models | Task-dependent (`OHLCV_1M` to `L2_MBP`) | Survivorship-bias-free expired contracts + point-in-time quotes/bars | Technical/microstructure features, purged labels | Minimum 2+ years across multiple volatility regimes |
-| **Virtual Portfolio** | Virtual Positions, MTM, Cost Simulation | `OHLCV_1M` + `L1_BBO` (for realistic fills) | Reference mark price, bid/ask spread, lot size, fee schedule | Virtual slippage, statutory taxes (STT, stamp duty, exchange fees) | Matches backtest/replay cadence |
+| **Instrument Master** | Futures & Options Contract Specs | Reference Master | `venue`, `segment`, `symbol`, `token`, `instrument_type`, `expiry_date`, `strike`, `tick_size`, `lot_size`, `calendar`, `validity_dates` | Continuous roll map, configurable expiry & ATM $\pm N$ strike selection | Daily updates; archived `instrument_snapshots` & `lot_size_history` |
+| **Order Flow (Core)** | Footprint, Delta, CVD | `L1` (with inferred warning) / `L2` / `L3` | `ts_exchange_utc`, `price`, `qty` (+ `bbo` or native `aggressor_side`) | `aggressor_side` (if absent; **`UNKNOWN` retained**), imbalances | Individual trade prints; never reconstructed from `OHLCV` |
+| **Order Flow (Profile)** | POC, VAH, VAL, HVN, LVN, IB | `OHLCV` (coarse) / `L1`+ (exact) | `ts_exchange_utc`, `price`, `qty` (or `high`, `low`, `volume`) | Kernel smoothing, VA bounds, `INFERRED_COARSE` bin allocation | Tick trades preferred; `1m` OHLCV tagged `INFERRED_COARSE` |
+| **Order Flow (Events)** | Large Trades & Clusters | `L1`+ | `ts_exchange_utc`, `price`, `qty`, optional `exchange_seq_id` | Rolling percentile / TOD-normalized size threshold | Individual prints; sweep grouping needs `seq_id` / `L2`+ |
+| **Order Flow (Events)** | Absorption & Exhaustion | `L2` (depth-backed) / `L1` (proxy) | Trades + `L2` `bid_qty[0..k]`, `ask_qty[0..k]` | Statistical evidence score, compression ratio | Depth-backed requires $\le 500\text{ms}$ `L2` snapshots or `L3` |
+| **Order Book** | Spread, `OBI`, Microprice, Snapshot Heatmap | `L2` | `ts_exchange_utc`, `bid_px[0..k]`, `bid_qty[0..k]`, `ask_px[0..k]`, `ask_qty[0..k]` | `OBI`, microprice, book slope, net depth delta | Snapshot cadence recorded; no queue/inter-snapshot cancel claims |
+| **Order Book** | Book Reconstruction, Queue & Event Heatmap | `L3` | `order_id`, `sequence_number`, `event_type`, `side`, `price`, `qty`, `ts_exchange_utc` | Queue position, order lifetime, resting persistence | Full sequenced `MBO` feed; invalidated on sequence gaps |
+| **Options & Quant** | Option Chain, Black-76 IV, Greeks, F&O Divergence | `OPTION_CHAIN_SNAP` + `OHLCV` | `ts_utc`, `instrument_id`, `expiry`, `strike`, `CE`/`PE`, `bid`/`ask`/`ltp`, `volume`, `oi`, `spot`/`fut` | `synthetic_fut`, `implied_vol`, `delta`, `gamma`, `theta`, `vega`, `rho` | **Baseline `1m` snapshots**; schema supports `5m` and sub-minute |
+| **Quant & ML** | Stats, Hurst, Monte Carlo, VaR/ES, Backtesting, ML | `OHLCV` (`1m`/`1d`) to `L3` | Survivorship-bias-free expired contracts + point-in-time prices | Log returns, factors, Hurst $H$, VaR/ES, purged labels | Multi-year across volatility regimes |
 
 ---
 
-## 3. NSE NIFTY & BANKNIFTY Specific Data Requirements
+## 3. Option-Chain Snapshot Architecture
 
-### 3.1 Survivorship-Bias-Free Derivatives History
-- Historical options and futures research **must** include **all expired weekly and monthly contracts**, not just active contracts.
-- **Contract Metadata Needed:**
-  - Exact listing date and expiry timestamp (accounting for NSE expiry-day shifts, e.g., BANKNIFTY Wednesday vs. Thursday changes, NIFTY/NSE holiday pre-ponements).
-  - Historical lot-size table with effective dates (e.g., NIFTY lot size transitions: 75 $\to$ 50 $\to$ 25 $\to$ 75; BANKNIFTY: 25 $\to$ 15 $\to$ 30 etc.—exact historical dates must be ingested from official NSE circulars, never guessed).
-  - Underlying Spot Index series (`NIFTY 50`, `NIFTY BANK`) synchronized to futures and options timestamps.
-
-### 3.2 Timestamp & Synchronization Standards
-- All timestamps stored internally in **UTC (`timestamptz` / int64 nanoseconds)** alongside an explicit exchange session/IST display helper (`Asia/Kolkata`).
-- Exchange-emitted timestamp (`ts_exchange`) must be stored separately from ingestion/receipt timestamp (`ts_receipt`) whenever both exist, enabling latency & stale-quote diagnostics.
-
-### 3.3 Options Pricing Inputs
-- **Underlying Reference:** For NSE European index options, use **synthetic futures price** ($F = K + e^{rT}(C - P)$ at ATM) or matched-expiry futures price where available, rather than spot index alone, to eliminate dividend/basis distortion in IV calculation.
-- **Risk-Free Rate ($r$):** Configurable benchmark curve (e.g., RBI 91-day T-Bill / MIBOR historical series stored in a `macro_rates` reference table) rather than a hardcoded constant.
+- **Configurable Cadence:** `cadence_sec` parameter supports **`60` (`1m` — initial research baseline)**, **`300` (`5m`)**, and **sub-minute** (`< 60s`) cadences wherever licensed data permits.
+- **Configurable Strike & Expiry Coverage:** Supports configurable expiry selection (near/next/far weekly and monthly) and configurable ATM $\pm N$ surrounding strikes.
+- **Mandatory Provenance Fields:** Every snapshot preserves `instrument_id`, `underlying_id`, `expiry_date`, `strike_price`, `contract_type` (`CE` or `PE`), `ts_exchange_utc`, `ts_receipt_utc`, and `source_id`.
+- **No Unverified Aggregations:** Do not collapse multiple strikes or expiries into a single option order-flow series, and never treat option volume or OI alone as directional buyer/seller intent.
 
 ---
 
-## 4. Data Quality & Acceptance Rules
+## 4. NSE NIFTY & BANKNIFTY Historical Integrity
 
-Every ingestion pipeline must enforce deterministic checks and record anomalies in `quality_flags`:
-1. **Temporal Integrity:** Strictly non-decreasing timestamps per instrument stream; flag out-of-order packets or duplicate `exchange_seq_id`.
-2. **Price & Tick Sanity:** Positive prices (for equities/index derivatives); price increments conform to instrument `tick_size` (with explicit exception handling for index spot or weighted VWAP prices).
-3. **Volume & OI Consistency:** Non-negative trade quantities; cumulative daily volume monotonic within a session; option `bid <= ask` (flag crossed/locked books rather than silently dropping them).
-4. **Session Boundary Enforcement:** Separate pre-open auction prints (09:00–09:08 IST) and post-close prints from continuous trading (09:15–15:30 IST).
-5. **Gap Detection:** Record missing intervals exceeding threshold (e.g., $> 5\text{s}$ during active liquid hours on NIFTY futures) in ingestion audit logs.
+- **Zero Survivorship Bias:** Archive all expired weekly and monthly contracts alongside active contracts.
+- **Point-in-Time Metadata:** Load effective `lot_size` from `lot_size_history` and historical expiry dates from official NSE circulars—never backfill current lot sizes onto past dates or hardcode expiry/lot/tick values.
+- **Dual Timestamps & Timezones:** Store `ts_exchange_utc` and `ts_receipt_utc` in UTC; map to `Asia/Kolkata` only for session classification (pre-open 09:00–09:08, continuous 09:15–15:30) and UI display.
+- **Pricing Reference:** Use matched-expiry futures or put-call-parity synthetic forward $F$ + historical RBI T-Bill/MIBOR risk-free curve (`macro_rates`) for Black-76 IV/Greeks.
+
+---
+
+## 5. Data Quality, Reliability & Validation Rules
+
+1. **Temporal & Sequence Integrity:** Non-decreasing `ts_exchange_utc`; detect duplicate events, out-of-order packets, clock/timestamp drift, and sequence gaps (`data_quality_events`).
+2. **Book & Quote Integrity:** Detect crossed/locked books (`bid >= ask`) and stale quotes (age exceeding configurable threshold); block new virtual entries on stale/gapped feeds.
+3. **Price, Tick & Instrument Mapping Integrity:** Positive prices; warn on off-tick prints; validate canonical instrument token mapping prior to persistence.
+4. **Disconnect, Missing-Trade & Replay Integrity:** Log provider disconnects, measurable missing-trade windows, and checksums (`checksum_sha256`) so historical replays remain deterministically verifiable.
+5. **Session Separation:** Isolate pre-open/post-close auctions from continuous trading.
+6. **Immutable Raw Storage:** Raw normalized records are immutable; derived calculations record `calculation_version`.

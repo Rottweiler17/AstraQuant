@@ -1,37 +1,55 @@
 # AstraQuant — Database & Storage Schema
 
-**Status:** Draft (Sprint 0 — Awaiting Review & Approval)  
-**Storage Engines:** PostgreSQL + TimescaleDB (Relational, Metadata, Aggregated Series, Virtual Ledger) & Apache Parquet + DuckDB (High-Density Tick, L2 Depth, Historical Option Chains)  
+**Status:** Draft (Consolidated Sprint 0 — Awaiting Architect Sign-Off)  
+**Storage Engines:** PostgreSQL + TimescaleDB (Relational, Metadata, Capability Profiles, Aggregated Series, Virtual Ledger) & Apache Parquet + DuckDB (High-Density Ticks, L2 Depth Snapshots, L3 Order Events, Sub-Minute Option Chains)  
 **Migrations:** Alembic (for all PostgreSQL/TimescaleDB DDL)
+
+> **Design Note on Normalization vs. Hypertable JSONB:** Frequently queried numeric, timestamp, and categorical fields are strongly typed and indexed. Child-level granularity (`footprint_price_levels`, `volume_profile_buckets`) may be materialized either as JSONB level arrays on parent hypertables (default for Sprint 1–4 read throughput) or normalized child tables if later cross-level SQL queries require it. Raw data is stored immutably; all derived records carry `calculation_version`.
 
 ---
 
-## 1. Hybrid Storage Architecture Rationale
+## 1. Hybrid Storage Architecture
 
 | Workload | Engine | Rationale |
 | :--- | :--- | :--- |
-| Instrument Master, Calendars, Entitlements, Provenance | **PostgreSQL** | ACID integrity, foreign keys, complex joins, auditability |
-| Canonical OHLCV (`1s`/`1m`/`1d`), Footprint Bars, Option Chain Summaries | **TimescaleDB** | Time-partitioned hypertables, native compression, fast range queries for UI |
-| High-Frequency Trades, L1 Quotes, L2 Order-Book Snapshots, Full Tick Option Chains | **Parquet + DuckDB** | 10x+ columnar compression on disk, zero-copy Polars/PyArrow reads, vectorized analytical scans without bloating PostgreSQL |
-| Virtual Portfolios, Orders, Fills, Experiment Metadata | **PostgreSQL** | Transactional consistency, deterministic reproducibility tracking |
+| Instrument Master & Snapshots, Calendars, Capability Profiles, Entitlements | **PostgreSQL** | ACID integrity, foreign keys, point-in-time contract identity, auditability |
+| Canonical `OHLCV`, Baseline `1m`/`5m` Option Chains, Derived Footprint/Profiles/CVD/Events | **TimescaleDB** | Time-partitioned hypertables, compression, fast UI/API serving |
+| Dense Tick Trades (`L1`+), `L2` Depth Snapshots, `L3` Order Events, Sub-Minute Option Chains | **Parquet + DuckDB** | Columnar compression, immutable raw event storage, zero-copy Polars/DuckDB scans |
+| Strategies, ML Metadata, Virtual Portfolios/Orders/Fills/Positions, Risk & System Events | **PostgreSQL** | Transactional consistency, deterministic validation, immutable audit trail |
 
 ---
 
 ## 2. PostgreSQL / TimescaleDB Relational & Hypertable Schema
 
-### 2.1 Reference & Instrument Master
+### 2.1 Reference, Instrument Master & Historical Snapshots
 
 ```sql
 CREATE TABLE instruments (
     instrument_id       UUID PRIMARY KEY,
-    canonical_symbol    TEXT NOT NULL UNIQUE,      -- e.g. 'NSE:FUTIDX:NIFTY:2026-12-31'
+    canonical_symbol    TEXT NOT NULL UNIQUE,      -- e.g. 'NSE:FUTURE:NIFTY:2026-12-31'
     venue               TEXT NOT NULL,             -- 'NSE', 'BSE', future: 'NASDAQ', 'BINANCE'
-    asset_class         TEXT NOT NULL,             -- 'INDEX', 'FUTURES', 'OPTIONS', 'EQUITY', 'FX', 'CRYPTO'
+    segment             TEXT NOT NULL,             -- 'NFO', 'INDICES', 'EQ'
+    asset_class         TEXT NOT NULL CHECK (asset_class IN ('INDEX', 'EQUITY', 'FUTURE', 'OPTION', 'CURRENCY', 'COMMODITY', 'CRYPTO')),
     base_symbol         TEXT NOT NULL,             -- 'NIFTY', 'BANKNIFTY'
     quote_currency      TEXT NOT NULL DEFAULT 'INR',
     tick_size           NUMERIC(18, 8) NOT NULL,
+    contract_multiplier NUMERIC(18, 6) NOT NULL DEFAULT 1,
+    valid_from_date     DATE,
+    valid_to_date       DATE,
     is_active           BOOLEAN NOT NULL DEFAULT TRUE,
     created_at_utc      TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE TABLE instrument_snapshots (
+    snapshot_id         UUID PRIMARY KEY,
+    instrument_id       UUID NOT NULL REFERENCES instruments(instrument_id),
+    as_of_date          DATE NOT NULL,
+    provider_id         TEXT NOT NULL,
+    provider_token      TEXT,
+    lot_size            INTEGER NOT NULL CHECK (lot_size > 0),
+    tick_size           NUMERIC(18, 8) NOT NULL,
+    metadata_json       JSONB NOT NULL DEFAULT '{}'::JSONB,
+    UNIQUE (instrument_id, as_of_date, provider_id)
 );
 
 CREATE TABLE derivatives_contracts (
@@ -70,25 +88,57 @@ CREATE TABLE exchange_sessions (
 );
 ```
 
-### 2.2 Data Provenance, Entitlements & Ingestion Audit
+### 2.2 Capability Profiles, Provider Entitlements, Ingestion & Quality Events
 
 ```sql
 CREATE TABLE data_sources (
     source_id               UUID PRIMARY KEY,
-    provider_name           TEXT NOT NULL,         -- e.g. 'NSE_DOTEX_TBT', 'VENDOR_X', 'SYNTHETIC_FIXTURE'
-    fidelity_tier           TEXT NOT NULL CHECK (fidelity_tier IN ('L3_MBO', 'L2_MBP', 'L1_TRADE', 'OHLCV_1S', 'OHLCV_1M', 'OHLCV_1D')),
-    aggressor_native        BOOLEAN NOT NULL,      -- TRUE only if feed explicitly supplies aggressor side
-    depth_levels_max        INTEGER NOT NULL DEFAULT 0,
+    provider_name           TEXT NOT NULL,
+    capability_tier         TEXT NOT NULL CHECK (capability_tier IN ('OHLCV', 'L1', 'L2', 'L3')),
+    default_granularity     TEXT NOT NULL,         -- e.g. '1m', '1s', 'TICK', 'MBP_20', 'MBO'
+    notes                   TEXT NOT NULL DEFAULT ''
+);
+
+CREATE TABLE data_capability_profiles (
+    profile_id                  UUID PRIMARY KEY,
+    source_id                   UUID NOT NULL REFERENCES data_sources(source_id),
+    venue                       TEXT NOT NULL,
+    segment                     TEXT NOT NULL,
+    instrument_id               UUID REFERENCES instruments(instrument_id),
+    capability_tier             TEXT NOT NULL CHECK (capability_tier IN ('OHLCV', 'L1', 'L2', 'L3')),
+    trade_data_available        BOOLEAN NOT NULL DEFAULT FALSE,
+    aggressor_side_available    BOOLEAN NOT NULL DEFAULT FALSE,
+    depth_levels                INTEGER NOT NULL DEFAULT 0,
+    snapshot_cadence_ms         INTEGER,           -- NULL if event-driven or N/A
+    order_event_stream_avail    BOOLEAN NOT NULL DEFAULT FALSE, -- TRUE only for verified L3 MBO
+    historical_depth_available  BOOLEAN NOT NULL DEFAULT FALSE,
+    historical_trade_available  BOOLEAN NOT NULL DEFAULT FALSE,
+    effective_from              DATE NOT NULL,
+    effective_to                DATE,
+    entitlement_status          TEXT NOT NULL CHECK (entitlement_status IN ('VERIFIED', 'PENDING_VERIFICATION', 'REVOKED'))
+);
+
+CREATE TABLE provider_entitlements (
+    entitlement_id          UUID PRIMARY KEY,
+    source_id               UUID NOT NULL REFERENCES data_sources(source_id),
+    data_product            TEXT NOT NULL,
+    permitted_use           TEXT NOT NULL,         -- e.g. 'INTERNAL_RESEARCH_ONLY'
+    permitted_storage       BOOLEAN NOT NULL DEFAULT TRUE,
+    permitted_display       BOOLEAN NOT NULL DEFAULT TRUE,
+    permitted_simulation    BOOLEAN NOT NULL DEFAULT FALSE,
     redistribution_allowed  BOOLEAN NOT NULL DEFAULT FALSE,
-    retention_limit_days    INTEGER,               -- NULL if perpetual licensed archive
-    license_notes           TEXT NOT NULL
+    retention_limit_days    INTEGER,
+    agreement_reference     TEXT,
+    approval_status         TEXT NOT NULL CHECK (approval_status IN ('APPROVED', 'PENDING_REVIEW', 'DENIED')),
+    effective_from          DATE NOT NULL,
+    effective_to            DATE
 );
 
 CREATE TABLE ingestion_batches (
     batch_id            UUID PRIMARY KEY,
     source_id           UUID NOT NULL REFERENCES data_sources(source_id),
     storage_backend     TEXT NOT NULL CHECK (storage_backend IN ('TIMESCALEDB', 'PARQUET')),
-    storage_uri         TEXT NOT NULL,             -- Table name or Parquet partition root
+    storage_uri         TEXT NOT NULL,
     data_start_utc      TIMESTAMPTZ NOT NULL,
     data_end_utc        TIMESTAMPTZ NOT NULL,
     row_count           BIGINT NOT NULL,
@@ -96,16 +146,30 @@ CREATE TABLE ingestion_batches (
     quality_summary     JSONB NOT NULL DEFAULT '{}'::JSONB,
     ingested_at_utc     TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
+
+CREATE TABLE data_quality_events (
+    quality_event_id    UUID PRIMARY KEY,
+    source_id           UUID NOT NULL REFERENCES data_sources(source_id),
+    instrument_id       UUID REFERENCES instruments(instrument_id),
+    event_ts_utc        TIMESTAMPTZ NOT NULL,
+    event_type          TEXT NOT NULL,             -- 'SEQ_GAP', 'STALE_QUOTE', 'CROSSED_BOOK', 'MISSING_BARS', 'DISCONNECT'
+    severity            TEXT NOT NULL CHECK (severity IN ('INFO', 'WARN', 'ERROR', 'CRITICAL')),
+    description         TEXT NOT NULL,
+    affected_range      TSTZRANGE,
+    recovery_status     TEXT NOT NULL DEFAULT 'OPEN'
+);
 ```
 
 ### 2.3 Time-Series Hypertables (TimescaleDB)
 
 ```sql
 CREATE TABLE ohlcv_bars (
-    ts_utc              TIMESTAMPTZ NOT NULL,
+    ts_exchange_utc     TIMESTAMPTZ NOT NULL,
+    ts_receipt_utc      TIMESTAMPTZ,
     instrument_id       UUID NOT NULL REFERENCES instruments(instrument_id),
     timeframe           TEXT NOT NULL,             -- '1s', '1m', '5m', '15m', '1d'
     source_id           UUID NOT NULL REFERENCES data_sources(source_id),
+    raw_source_ref      TEXT,
     open                NUMERIC(18, 6) NOT NULL,
     high                NUMERIC(18, 6) NOT NULL,
     low                 NUMERIC(18, 6) NOT NULL,
@@ -114,31 +178,20 @@ CREATE TABLE ohlcv_bars (
     open_interest       BIGINT,
     vwap                NUMERIC(18, 6),
     quality_flags       INTEGER NOT NULL DEFAULT 0,
-    PRIMARY KEY (instrument_id, timeframe, ts_utc, source_id)
+    PRIMARY KEY (instrument_id, timeframe, ts_exchange_utc, source_id)
 );
--- SELECT create_hypertable('ohlcv_bars', 'ts_utc');
-
-CREATE TABLE footprint_bars (
-    ts_utc              TIMESTAMPTZ NOT NULL,
-    instrument_id       UUID NOT NULL REFERENCES instruments(instrument_id),
-    timeframe           TEXT NOT NULL,
-    price_step          NUMERIC(18, 6) NOT NULL,
-    source_id           UUID NOT NULL REFERENCES data_sources(source_id),
-    aggressor_inferred  BOOLEAN NOT NULL,
-    inference_method    TEXT,                      -- 'OBSERVED', 'QUOTE_RULE', 'LEE_READY', 'TICK_RULE'
-    bar_delta           BIGINT NOT NULL,
-    total_volume        BIGINT NOT NULL,
-    poc_price           NUMERIC(18, 6) NOT NULL,
-    levels_json         JSONB NOT NULL,            -- [{px, bid_vol, ask_vol, imb_flag}]
-    PRIMARY KEY (instrument_id, timeframe, price_step, ts_utc, source_id)
-);
--- SELECT create_hypertable('footprint_bars', 'ts_utc');
+-- SELECT create_hypertable('ohlcv_bars', 'ts_exchange_utc');
 
 CREATE TABLE option_chain_snapshots (
-    ts_utc              TIMESTAMPTZ NOT NULL,
+    ts_exchange_utc     TIMESTAMPTZ NOT NULL,
+    ts_receipt_utc      TIMESTAMPTZ,
     instrument_id       UUID NOT NULL REFERENCES instruments(instrument_id),
     underlying_id       UUID NOT NULL REFERENCES instruments(instrument_id),
     source_id           UUID NOT NULL REFERENCES data_sources(source_id),
+    cadence_sec         INTEGER NOT NULL DEFAULT 60 CHECK (cadence_sec > 0), -- 60 = 1m baseline; supports 300 (5m) and <60 (sub-minute)
+    expiry_date         DATE NOT NULL,
+    strike_price        NUMERIC(18, 4) NOT NULL,
+    contract_type       TEXT NOT NULL CHECK (contract_type IN ('CE', 'PE')),
     underlying_spot     NUMERIC(18, 6) NOT NULL,
     synthetic_fut       NUMERIC(18, 6),
     bid_px              NUMERIC(18, 6),
@@ -151,33 +204,179 @@ CREATE TABLE option_chain_snapshots (
     gamma               NUMERIC(12, 8),
     theta               NUMERIC(12, 6),
     vega                NUMERIC(12, 6),
+    rho                 NUMERIC(12, 6),
     greeks_inferred     BOOLEAN NOT NULL DEFAULT TRUE,
-    PRIMARY KEY (instrument_id, ts_utc, source_id)
+    calculation_version TEXT NOT NULL,
+    PRIMARY KEY (instrument_id, cadence_sec, ts_exchange_utc, source_id)
 );
--- SELECT create_hypertable('option_chain_snapshots', 'ts_utc');
+-- SELECT create_hypertable('option_chain_snapshots', 'ts_exchange_utc');
+
+CREATE TABLE footprint_bars (
+    ts_start_utc            TIMESTAMPTZ NOT NULL,
+    ts_end_utc              TIMESTAMPTZ NOT NULL,
+    instrument_id           UUID NOT NULL REFERENCES instruments(instrument_id),
+    timeframe               TEXT NOT NULL,
+    price_step              NUMERIC(18, 6) NOT NULL,
+    source_id               UUID NOT NULL REFERENCES data_sources(source_id),
+    capability_tier         TEXT NOT NULL CHECK (capability_tier IN ('L1', 'L2', 'L3')),
+    aggressor_inferred      BOOLEAN NOT NULL,
+    inference_method        TEXT NOT NULL,         -- 'OBSERVED', 'QUOTE_RULE', 'LEE_READY', 'TICK_RULE'
+    buy_volume              BIGINT NOT NULL CHECK (buy_volume >= 0),
+    sell_volume             BIGINT NOT NULL CHECK (sell_volume >= 0),
+    unknown_volume          BIGINT NOT NULL CHECK (unknown_volume >= 0),
+    total_volume            BIGINT NOT NULL CHECK (total_volume >= 0),
+    bar_delta               BIGINT NOT NULL,
+    poc_price               NUMERIC(18, 6) NOT NULL,
+    classification_quality  NUMERIC(5, 4),
+    source_coverage         NUMERIC(5, 4),
+    calculation_version     TEXT NOT NULL,
+    levels_json             JSONB NOT NULL,        -- [{px, bid_vol, ask_vol, unknown_vol, imb_ratio, stacked}]
+    PRIMARY KEY (instrument_id, timeframe, price_step, ts_start_utc, source_id, calculation_version)
+);
+-- SELECT create_hypertable('footprint_bars', 'ts_start_utc');
+
+CREATE TABLE cvd_series (
+    ts_utc                  TIMESTAMPTZ NOT NULL,
+    instrument_id           UUID NOT NULL REFERENCES instruments(instrument_id),
+    timeframe               TEXT NOT NULL,
+    source_id               UUID NOT NULL REFERENCES data_sources(source_id),
+    anchor_mode             TEXT NOT NULL,         -- 'SESSION', 'ANCHORED', 'CONTINUOUS'
+    buy_volume              BIGINT NOT NULL CHECK (buy_volume >= 0),
+    sell_volume             BIGINT NOT NULL CHECK (sell_volume >= 0),
+    unknown_volume          BIGINT NOT NULL CHECK (unknown_volume >= 0),
+    delta                   BIGINT NOT NULL,
+    cumulative_delta        BIGINT NOT NULL,
+    aggressor_inferred      BOOLEAN NOT NULL,
+    calculation_version     TEXT NOT NULL,
+    PRIMARY KEY (instrument_id, timeframe, anchor_mode, ts_utc, source_id, calculation_version)
+);
+-- SELECT create_hypertable('cvd_series', 'ts_utc');
+
+CREATE TABLE volume_profiles (
+    profile_id              UUID NOT NULL,
+    instrument_id           UUID NOT NULL REFERENCES instruments(instrument_id),
+    source_id               UUID NOT NULL REFERENCES data_sources(source_id),
+    profile_type            TEXT NOT NULL,         -- 'SESSION', 'DEVELOPING', 'FIXED_RANGE', 'COMPOSITE', 'WEEKLY', 'MONTHLY'
+    ts_start_utc            TIMESTAMPTZ NOT NULL,
+    ts_end_utc              TIMESTAMPTZ NOT NULL,
+    profile_fidelity        TEXT NOT NULL CHECK (profile_fidelity IN ('EXACT_TICK', 'INFERRED_COARSE')),
+    value_area_pct          NUMERIC(5, 2) NOT NULL DEFAULT 70.00,
+    poc_price               NUMERIC(18, 6) NOT NULL,
+    vah_price               NUMERIC(18, 6) NOT NULL,
+    val_price               NUMERIC(18, 6) NOT NULL,
+    calculation_version     TEXT NOT NULL,
+    buckets_json            JSONB NOT NULL,
+    PRIMARY KEY (profile_id, ts_start_utc)
+);
+-- SELECT create_hypertable('volume_profiles', 'ts_start_utc');
+
+CREATE TABLE order_flow_features (
+    ts_utc                  TIMESTAMPTZ NOT NULL,
+    instrument_id           UUID NOT NULL REFERENCES instruments(instrument_id),
+    source_id               UUID NOT NULL REFERENCES data_sources(source_id),
+    feature_name            TEXT NOT NULL,
+    feature_value           DOUBLE PRECISION NOT NULL,
+    confidence              NUMERIC(5, 4),
+    data_quality_status     TEXT NOT NULL,
+    calculation_version     TEXT NOT NULL,
+    PRIMARY KEY (instrument_id, feature_name, ts_utc, source_id, calculation_version)
+);
+-- SELECT create_hypertable('order_flow_features', 'ts_utc');
+
+CREATE TABLE order_flow_events (
+    event_id                UUID NOT NULL,
+    instrument_id           UUID NOT NULL REFERENCES instruments(instrument_id),
+    source_id               UUID NOT NULL REFERENCES data_sources(source_id),
+    event_type              TEXT NOT NULL,         -- 'ABSORPTION_BUY', 'ABSORPTION_SELL', 'EXHAUSTION', 'LARGE_TRADE', 'SWEEP'
+    detection_ts_utc        TIMESTAMPTZ NOT NULL,
+    price_low               NUMERIC(18, 6) NOT NULL,
+    price_high              NUMERIC(18, 6) NOT NULL,
+    capability_tier         TEXT NOT NULL CHECK (capability_tier IN ('L1', 'L2', 'L3')),
+    confidence              NUMERIC(5, 4) NOT NULL,
+    evidence_json           JSONB NOT NULL,
+    invalidation_ts_utc     TIMESTAMPTZ,
+    calculation_version     TEXT NOT NULL,
+    PRIMARY KEY (event_id, detection_ts_utc)
+);
+-- SELECT create_hypertable('order_flow_events', 'detection_ts_utc');
+
+CREATE TABLE order_flow_event_outcomes (
+    outcome_id              UUID PRIMARY KEY,
+    event_id                UUID NOT NULL,
+    event_detection_ts_utc  TIMESTAMPTZ NOT NULL,
+    horizon                 TEXT NOT NULL,         -- e.g. '5m', '15m', '60m', 'SESSION_END'
+    forward_return          DOUBLE PRECISION,
+    mfe                     DOUBLE PRECISION,
+    mae                     DOUBLE PRECISION,
+    time_to_target_sec      INTEGER,
+    time_to_invalidation_sec INTEGER,
+    outcome_label           TEXT NOT NULL,
+    evaluation_version      TEXT NOT NULL
+);
 ```
 
-### 2.4 Research Experiments & Deterministic Validation
+### 2.4 Strategy, ML, Research Experiments, Virtual Ledger & Audit Tables
 
 ```sql
+CREATE TABLE strategy_definitions (
+    strategy_id         UUID PRIMARY KEY,
+    name                TEXT NOT NULL UNIQUE,
+    description         TEXT NOT NULL,
+    created_at_utc      TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE TABLE strategy_versions (
+    version_id          UUID PRIMARY KEY,
+    strategy_id         UUID NOT NULL REFERENCES strategy_definitions(strategy_id),
+    version_tag         TEXT NOT NULL,
+    parameters_schema   JSONB NOT NULL,
+    code_commit_sha     TEXT NOT NULL,
+    UNIQUE (strategy_id, version_tag)
+);
+
+CREATE TABLE research_signals (
+    signal_id           UUID PRIMARY KEY,
+    strategy_version_id UUID NOT NULL REFERENCES strategy_versions(version_id),
+    instrument_id       UUID NOT NULL REFERENCES instruments(instrument_id),
+    signal_ts_utc       TIMESTAMPTZ NOT NULL,
+    direction           TEXT NOT NULL CHECK (direction IN ('LONG', 'SHORT', 'NEUTRAL')),
+    lifecycle_state     TEXT NOT NULL,             -- 'DETECTED'..'EXITED' or 'REJECTED'
+    rejection_reason    TEXT,
+    evidence_json       JSONB NOT NULL DEFAULT '{}'::JSONB
+);
+
+CREATE TABLE ml_datasets (
+    dataset_id          UUID PRIMARY KEY,
+    name                TEXT NOT NULL,
+    manifest_json       JSONB NOT NULL,
+    checksum_sha256     TEXT NOT NULL,
+    created_at_utc      TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE TABLE ml_models (
+    model_id            UUID PRIMARY KEY,
+    dataset_id          UUID NOT NULL REFERENCES ml_datasets(dataset_id),
+    model_family        TEXT NOT NULL,             -- 'SKLEARN', 'XGBOOST', 'LIGHTGBM'
+    hyperparams_json    JSONB NOT NULL,
+    metrics_json        JSONB NOT NULL,
+    artifact_uri        TEXT NOT NULL,
+    created_at_utc      TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
 CREATE TABLE research_experiments (
     experiment_id       UUID PRIMARY KEY,
     name                TEXT NOT NULL,
     hypothesis          TEXT NOT NULL,
     orchestrator_type   TEXT NOT NULL CHECK (orchestrator_type IN ('HUMAN', 'AGENT_ASSISTED')),
     code_commit_sha     TEXT NOT NULL,
-    dataset_manifest    JSONB NOT NULL,            -- source_ids, checksums, date ranges, fidelity tiers
+    dataset_manifest    JSONB NOT NULL,
     parameters_json     JSONB NOT NULL,
     validation_status   TEXT NOT NULL CHECK (validation_status IN ('PENDING', 'PASSED', 'REJECTED')),
-    validation_report   JSONB NOT NULL,            -- leakage checks, capability checks, FDR/DSR
+    validation_report   JSONB NOT NULL,
     metrics_json        JSONB,
     created_at_utc      TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
-```
 
-### 2.5 Virtual Portfolio Ledger (Isolated — Non-Executable)
-
-```sql
 CREATE TABLE virtual_portfolios (
     portfolio_id        UUID PRIMARY KEY,
     name                TEXT NOT NULL UNIQUE,
@@ -210,7 +409,7 @@ CREATE TABLE virtual_fills (
     fill_qty            INTEGER NOT NULL CHECK (fill_qty > 0),
     slippage_cost       NUMERIC(18, 4) NOT NULL DEFAULT 0,
     statutory_fees      NUMERIC(18, 4) NOT NULL DEFAULT 0,
-    simulation_model    TEXT NOT NULL              -- e.g. 'BBO_CROSS_INDIA_FO_V1'
+    simulation_model    TEXT NOT NULL
 );
 
 CREATE TABLE virtual_positions (
@@ -223,6 +422,23 @@ CREATE TABLE virtual_positions (
     updated_ts_utc      TIMESTAMPTZ NOT NULL,
     PRIMARY KEY (portfolio_id, instrument_id)
 );
+
+CREATE TABLE risk_events (
+    risk_event_id       UUID PRIMARY KEY,
+    portfolio_id        UUID REFERENCES virtual_portfolios(portfolio_id),
+    event_ts_utc        TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    rule_name           TEXT NOT NULL,             -- 'MAX_DRAWDOWN', 'DAILY_LOSS_LIMIT', 'STALE_DATA_BLOCK', 'LOT_SIZE_CHECK'
+    action_taken        TEXT NOT NULL,             -- 'BLOCKED_ENTRY', 'KILL_SWITCH_TRIGGERED', 'WARN'
+    details_json        JSONB NOT NULL
+);
+
+CREATE TABLE system_events (
+    event_id            UUID PRIMARY KEY,
+    event_ts_utc        TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    category            TEXT NOT NULL,             -- 'RISK_GATE', 'KILL_SWITCH', 'CAPABILITY_REJECT', 'AUDIT'
+    severity            TEXT NOT NULL,
+    payload_json        JSONB NOT NULL
+);
 ```
 
 ---
@@ -232,29 +448,7 @@ CREATE TABLE virtual_positions (
 **Partitioning Layout:**  
 `data/parquet/{dataset_type}/venue={venue}/symbol={base_symbol}/year={YYYY}/month={MM}/day={DD}/part-*.parquet`
 
-### 3.1 `tick_trades` Parquet Schema
-- `ts_exchange_ns` (`int64`, UTC epoch nanoseconds)
-- `ts_receipt_ns` (`int64`, nullable)
-- `exchange_seq_id` (`int64`, nullable)
-- `canonical_symbol` (`string`)
-- `price` (`float64` / `decimal128(18,6)`)
-- `qty` (`int64`)
-- `aggressor_side` (`int8`: `1` = buyer-initiated, `-1` = seller-initiated, `0` = unknown)
-- `aggressor_is_inferred` (`bool`)
-- `inference_method` (`string`)
-- `source_id` (`string`)
-- `quality_flags` (`uint32`)
-
-### 3.2 `l2_orderbook_snapshots` Parquet Schema
-- `ts_exchange_ns` (`int64`)
-- `canonical_symbol` (`string`)
-- `depth_levels` (`int16`: e.g., `5` or `20`)
-- `snapshot_cadence_ms` (`int32`, nominal interval)
-- `bid_prices` (`list<float64>`)
-- `bid_qtys` (`list<int64>`)
-- `ask_prices` (`list<float64>`)
-- `ask_qtys` (`list<int64>`)
-- `total_bid_qty` (`int64`, optional exchange-reported total book depth)
-- `total_ask_qty` (`int64`, optional exchange-reported total book depth)
-- `source_id` (`string`)
-- `quality_flags` (`uint32`)
+1. **`tick_trades` (`L1`+):** `ts_exchange_ns` (`int64`), `ts_receipt_ns` (`int64`), `exchange_seq_id` (`int64`, nullable), `trade_id` (`string`, nullable), `canonical_symbol` (`string`), `price` (`float64`), `qty` (`int64`), `aggressor_side` (`int8`: `1` = BUY, `-1` = SELL, `0` = **`UNKNOWN`**), `aggressor_is_inferred` (`bool`), `classification_method` (`string`), `confidence` (`float32`), `reference_bid` (`float64`), `reference_ask` (`float64`), `source_id` (`string`), `raw_source_ref` (`string`), `quality_flags` (`uint32`).
+2. **`l2_orderbook_snapshots` (`L2`+):** `ts_exchange_ns` (`int64`), `ts_receipt_ns` (`int64`), `canonical_symbol` (`string`), `snapshot_type` (`string`), `depth_levels` (`int16`), `snapshot_cadence_ms` (`int32`), `bid_prices` (`list<float64>`), `bid_qtys` (`list<int64>`), `ask_prices` (`list<float64>`), `ask_qtys` (`list<int64>`), `checksum` (`string`, nullable), `source_id` (`string`), `raw_source_ref` (`string`), `quality_flags` (`uint32`).
+3. **`l3_orderbook_events` (`L3` only):** `ts_exchange_ns` (`int64`), `ts_receipt_ns` (`int64`), `sequence_number` (`int64`), `canonical_symbol` (`string`), `event_type` (`string`: `NEW`/`MODIFY`/`CANCEL`/`TRADE`), `side` (`int8`), `price` (`float64`), `qty` (`int64`), `order_id` (`string`), `source_id` (`string`), `raw_source_ref` (`string`), `quality_flags` (`uint32`).
+4. **`option_chain_subminute` (Sub-minute `OPTION_CHAIN_SNAP`):** Same fields as `option_chain_snapshots` stored in columnar Parquet when `cadence_sec < 60`.

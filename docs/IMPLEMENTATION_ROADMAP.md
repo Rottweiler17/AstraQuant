@@ -1,85 +1,101 @@
 # AstraQuant — Implementation Roadmap
 
-**Status:** Draft (Sprint 0 — STOP Gate Active Pending Review)  
-**Guiding Principle:** Build the foundation cleanly in thin, verifiable vertical slices. Never build UI or ML features ahead of verified data contracts and tests.
+**Status:** Consolidated Sprint 0 — Awaiting Architect Sign-Off  
+**Authoritative Architecture:** [docs/MASTER_ARCHITECTURE.md](file:///d:/Trading/AstraQuant/docs/MASTER_ARCHITECTURE.md)  
+**Guiding Principle:** Build cleanly in strictly bounded vertical slices. Never implement UI, unverified provider integrations, order-flow math, strategies, or ML ahead of verified contracts, capability guards, and tests.
 
 ---
 
-## Sprint 0: Governance, Architecture & Design Sign-Off *(Current Stage)*
-- **Deliverables:** `AGENTS.md`, `TASKS.md`, `README.md`, `.gitignore`, full `docs/` architecture, order-flow, data, schema, methodology, compliance specs, and ADRs 001–003.
-- **Exit Gate (Human Approval Required):**
-  - Review and approve architecture, schema, and engineering rules.
-  - Resolve open technical & market-data sourcing decisions (listed in `TASKS.md`).
+## Sprint Dependency Overview
+
+`Sprint 0` $\to$ `Sprint 1` $\to$ `Sprint 2` $\to$ `Sprint 3` $\to$ `Sprint 4` $\to$ `Sprint 5` $\to$ `Sprint 6` $\to$ `Sprint 7` $\to$ `Sprint 8` $\to$ `Sprint 9`
 
 ---
 
-## Sprint 1: Core Scaffold, Storage Layer & Instrument Master
+## Sprint 0: Governance, Architecture Consolidation & Design Sign-Off *(Current Stage — Active Review)*
+- **Deliverables:** Authoritative `docs/MASTER_ARCHITECTURE.md`, `AGENTS.md`, `TASKS.md`, `README.md`, `.gitignore`, `docs/` specifications, ADRs 001–005, and `docs/ARCHITECT_HANDOFF_REPORT.md`.
+- **Exit Gate (Architect Approval Required):**
+  - Approve consolidated architecture, capability tiers (`OHLCV`, `L1`, `L2`, `L3`), `1m` option-chain baseline, tech stack (ADRs 001–005), and Sprint 1 boundaries.
+
+---
+
+## Sprint 1: Backend Foundation, Database & Domain Contracts *(Strictly Bounded)*
+- **Depends On:** Sprint 0 sign-off.
+- **Allowed Scope ONLY:**
+  - Repository and application scaffolding (`pyproject.toml`, `uv.lock` for Python 3.12, `backend/` package layout).
+  - FastAPI application skeleton and health endpoints (`/api/v1/health`).
+  - Pydantic v2 domain contracts (`InstrumentId`, `CapabilityTier` [`OHLCV`/`L1`/`L2`/`L3`], `DataCapabilityProfile`, `ProviderEntitlement`, `VirtualExecutionMode = "VIRTUAL_ONLY"`, `OptionChainCadence`).
+  - Docker Compose setup for **PostgreSQL + TimescaleDB**.
+  - Alembic initial migrations (core instrument, snapshot, lot-size history, session, capability, entitlement, ingestion batch, and virtual-ledger schema foundations).
+  - Configuration management and structured JSON logging.
+  - Pytest foundation, including **tests for fail-closed capability enforcement** and **tests proving virtual-only isolation**.
+- **Explicitly Prohibited in Sprint 1:** Broker order execution, live trading, strategy signals, order-flow calculations, ML models, LLM agents, frontend UI, and unverified market data integrations.
+
+---
+
+## Sprint 2: Vendor-Independent Data Layer, Parquet/DuckDB & Frontend Shell
+- **Depends On:** Sprint 1.
 - **Scope:**
-  - Monorepo scaffold (`backend/`, `frontend/`, `docker-compose.yml`, Alembic, Pytest).
-  - PostgreSQL + TimescaleDB container setup and initial Alembic migration (`instruments`, `derivatives_contracts`, `lot_size_history`, `exchange_sessions`, `data_sources`, `ingestion_batches`).
-  - Canonical Pydantic domain models (`InstrumentId`, `CapabilityProfile`, `DataFidelityTier`).
-  - NSE NIFTY & BANKNIFTY reference loader (official lot-size history, expiry calendar, tick size).
-  - Health-check FastAPI app and Pytest unit/integration test suite.
-- **Non-Goals:** No order-flow math, no broker connections, no strategy code.
+  - Vendor-independent `MarketDataPort` and deterministic file/Parquet ingestion pipeline (`OHLCV`, `1m` baseline option-chain snapshots with `5m`/sub-minute schema support, and verified `L1`/`L2`/`L3` fixtures).
+  - Data-quality framework (monotonic UTC timestamps, sequence-gap detection, crossed/stale book detection, SHA-256 batch checksums).
+  - DuckDB query layer over partitioned Parquet + synthetic deterministic test fixtures.
+  - Next.js + TypeScript + Tailwind CSS shell displaying Data Health, Capability Tiers, and Instrument Master Explorer.
 
 ---
 
-## Sprint 2: Data Ingestion, Parquet/DuckDB Archive & QA Pipeline
+## Sprint 3: Futures & Options Coverage + Quantitative Core
+- **Depends On:** Sprint 2.
 - **Scope:**
-  - Provider-agnostic `MarketDataPort` and batch file/Parquet ingestion pipeline (`OHLCV`, `L1_TRADE`, `L2_MBP`, `OPTION_CHAIN_SNAP`).
-  - Deterministic Data Quality Validator (monotonic timestamps, tick alignment, crossed-book checks, session filtering, SHA-256 batch checksums).
-  - DuckDB query service over partitioned Parquet files.
-  - Synthetic deterministic test fixtures (for unit/integration tests without depending on live vendor keys).
-  - Next.js + Tailwind shell connected to Instrument & Data Coverage Explorer API.
+  - NSE `NIFTY` / `BANKNIFTY` futures & options contract discovery, expiry mapping, ATM $\pm N$ strike selection, and futures/options linkage.
+  - Quantitative modules: descriptive stats, ADF/KPSS, OLS/HAC regressions, factor models, Hurst exponent (R/S + DFA + bootstrap CI), Monte Carlo (GBM + block bootstrap).
+  - Black-76/Black-Scholes European index option pricer, synthetic forward solver, IV solver, analytical Greeks, VaR/Expected Shortfall (Kupiec/Christoffersen tests).
 
 ---
 
-## Sprint 3: Quantitative & Derivatives Research Core
+## Sprint 4: Core Order Flow, Volume Profile & Footprint
+- **Depends On:** Sprint 3 (and verified `L1`+ data for non-coarse features).
 - **Scope:**
-  - Descriptive statistics, stationarity tests (ADF/KPSS), OLS/HAC regressions, factor regression module.
-  - Hurst exponent (R/S + DFA + bootstrap CI) & variance ratio tests.
-  - Black-Scholes / Black-76 European index option pricer, synthetic futures solver, Brent/Newton IV solver, analytical Greeks, volatility smile/surface builder.
-  - Historical, Parametric, and Monte Carlo VaR & Expected Shortfall + Kupiec/Christoffersen tests.
-  - Comprehensive Pytest numerical verification suite.
+  - `services/orderflow/` classification (`BUY`/`SELL`/`UNKNOWN` preserved; `is_inferred` tagged), Footprint builder, diagonal/stacked imbalances, Bid/Ask Delta, session & anchored CVD, CVD divergence.
+  - Volume Profile (Session, Developing, Fixed Range, Composite, Weekly, Monthly): POC, VAH, VAL (70% default), HVN, LVN, Initial Balance, VA Migration (`EXACT_TICK` vs `INFERRED_COARSE`).
+  - TradingView Lightweight Charts integration with **custom chart primitives initially** + explicit capability/provenance badges.
 
 ---
 
-## Sprint 4: Order-Flow Engine (Tier 1 & 2) & Visualization
+## Sprint 5: Advanced Order Flow, L2/L3 Analytics & Replay
+- **Depends On:** Sprint 4 + **verified/licensed `L2` or `L3` data access** (otherwise capability-gated `UNAVAILABLE`).
 - **Scope:**
-  - Aggressor classification (Observed pass-through + Quote Rule / Lee-Ready / Tick Rule with mandatory `aggressor_is_inferred` flag).
-  - Footprint bar builder, diagonal/stacked imbalances, Bid/Ask Delta, CVD (with session reset policies).
-  - Volume Profile engine: POC, VAH, VAL (70% expansion), smoothed HVN/LVN detection (exact tick mode + `INFERRED_COARSE` OHLCV mode).
-  - Large trade & sweep detector; Absorption & Exhaustion detectors (full L2 mode + clearly labeled L1 proxy mode).
-  - Frontend integration: TradingView Lightweight Charts + synchronized custom Canvas overlay for footprint cells & volume profile, with explicit fidelity badges.
+  - Large trade & cluster detector; Absorption & Exhaustion statistical event detectors + `order_flow_events` ledger.
+  - `L2` depth analytics (spread, $k$-level `OBI`, microprice, book slope, **snapshot-based liquidity heatmap**).
+  - `L3` book reconstruction, queue persistence, add/cancel tracking, **event-derived heatmap**, and sequence-recovery replay (enabled strictly for `L3` feeds).
 
 ---
 
-## Sprint 5: L2 Order-Book Analytics, Liquidity Heatmap & Replay
+## Sprint 6: Event Studies, Strategy Research & Backtesting
+- **Depends On:** Sprint 3–5.
 - **Scope:**
-  - Order-Book Imbalance (OBI), weighted microprice, depth slope, resting wall persistence.
-  - Liquidity Heatmap rasterizer strictly gated to `L2_MBP` / `L3_MBO` datasets.
-  - Deterministic Session Replay engine (step/play historical ticks & depth snapshots at controlled speeds for research inspection).
+  - Event-study engine (forward returns, MFE/MAE, time-to-target/invalidation, regime/time-of-day splits).
+  - Point-in-time (`as_of`) backtesting engine, signal lifecycle pipeline (`DETECTED` $\to$ `EXITED`), walk-forward validation, and India NFO transaction cost/slippage modeling.
 
 ---
 
-## Sprint 6: Event Studies, Backtesting & Virtual Portfolio Ledger
+## Sprint 7: Virtual Trading Engine & Performance Analytics
+- **Depends On:** Sprint 6.
 - **Scope:**
-  - Event study engine (CAR/CAV windows around macro/expiry/order-flow events).
-  - Point-in-time (`as_of`) backtesting engine with India NFO cost & margin simulator (STT, stamp duty, exchange/SEBI fees, GST, spread/slippage).
-  - Isolated Virtual Portfolio Ledger (`virtual_portfolios`, `virtual_orders`, `virtual_fills`, `virtual_positions`) + MTM, Greeks exposure, Sharpe/Sortino/Calmar/Drawdown analytics.
-  - Hard CI/runtime assertions verifying virtual-only isolation ([ADR-003](file:///d:/Trading/AstraQuant/docs/ADR/003-virtual-trading-only.md)).
+  - Isolated Virtual Trading Engine (`VIRTUAL_ONLY`): bid/ask-aware simulated fills (ask entry / bid exit for long options), stops, trailing stops, time exits, lot-size validation, daily loss/drawdown limits, stale-data entry blocking, research & virtual kill switches.
+  - Performance analytics, MTM, Greeks exposure, Sharpe/Sortino/Calmar, attribution UI.
 
 ---
 
-## Sprint 7: ML Pipeline & Agentic Research Orchestrator
+## Sprint 8: ML Pipeline & Agentic Research Orchestrator
+- **Depends On:** Sprint 6–7 (and deferred LLM runtime selection).
 - **Scope:**
-  - Feature extraction pipelines with Purged/Embargoed K-Fold CV & Walk-Forward splits (`scikit-learn`, `XGBoost`, `LightGBM`).
-  - `ExperimentSpec` schema + Deterministic Pre-Flight & Post-Flight Validators (leakage checks, capability checks, DSR/FDR multiple-testing guards).
-  - Agentic research orchestration loop logging every experiment immutably in `research_experiments`.
+  - Purged & Embargoed K-Fold ML pipelines (`scikit-learn`, `XGBoost`, `LightGBM`), DSR/FDR multiple-testing guards.
+  - Agentic `ExperimentSpec` proposer + Deterministic Pre-Flight/Post-Flight Validation Gate logged in `research_experiments`.
 
 ---
 
-## Sprint 8: Multi-Asset Extensibility & Performance Hardening
+## Sprint 9: Multi-Asset Extensibility, Profiling & Hardening
+- **Depends On:** Sprint 8.
 - **Scope:**
-  - Generalized `MarketCalendar` and `FeeAndMarginModel` adapters for global equities, forex, commodities, and 24/7 crypto venues.
-  - Evaluate whether Redis is empirically justified for async task orchestration or live-replay WebSocket fan-out.
+  - Generalized venue calendars, session rules, and fee models for global equities, forex, commodities, and crypto.
+  - Profiling review: evaluate Canvas/WebGL chart upgrade and Redis/caching introduction **only if** empirical benchmarks justify them.

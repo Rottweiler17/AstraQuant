@@ -1,3 +1,12 @@
+﻿> [!NOTE]
+> **HISTORICAL REFERENCE ONLY — SUPERSEDED DOCUMENT**
+>
+> This file is the preserved archive of the original root Master_Architecture.md (1,229 lines) created prior to Sprint 0 consolidation.
+>
+> **The current authoritative master architecture is [docs/MASTER_ARCHITECTURE.md](../MASTER_ARCHITECTURE.md)** (see [ADR-004](../ADR/004-architecture-authority-and-consolidation.md) and [ADR-005](../ADR/005-technology-stack-and-deferrals.md)).
+> Outdated decisions in this archive (such as committing to a specific broker candidate before verification, Level A–D capability naming, or placing Next.js UI scaffolding in Sprint 1) have been superseded. Detailed preserved requirements have been traced in [docs/REQUIREMENTS_TRACEABILITY_REPORT.md](../REQUIREMENTS_TRACEABILITY_REPORT.md).
+
+---
 # Multi-Asset Quantitative Research Platform
 ## Updated Master Architecture — Indian Order Flow Edition
 

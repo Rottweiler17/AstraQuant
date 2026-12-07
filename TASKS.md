@@ -1,89 +1,90 @@
 # TASKS.md — AstraQuant Implementation Roadmap & Sprint Tracker
 
-**Current Phase:** Sprint 0 — Architecture, Governance & Specification Review  
-**Gate Status:** **STOPPED FOR REVIEW** *(Do not implement Sprint 1 code until Sprint 0 documentation is reviewed and approved.)*
+**Current Phase:** Sprint 0 — Archival, Requirements Audit & Specification Alignment  
+**Gate Status:** **STOPPED FOR ARCHITECT AUTHORIZATION** *(Do not implement Sprint 1 code until reviewed and approved.)*  
+**Authoritative Architecture:** [docs/MASTER_ARCHITECTURE.md](file:///d:/Trading/AstraQuant/docs/MASTER_ARCHITECTURE.md)
 
 ---
 
-## Sprint 0: Project Foundation & Documentation *(Completed — Awaiting Approval)*
+## Sprint 0: Project Foundation, Consolidation, Audit & ADRs *(Completed — Awaiting Architect Sign-Off)*
 
-- [x] Inspect empty repository state (`d:\Trading\AstraQuant`)
-- [x] Create `AGENTS.md`, `TASKS.md`, `README.md`, `.gitignore`
-- [x] Create `docs/MASTER_ARCHITECTURE.md`
-- [x] Create `docs/ORDERFLOW_SPECIFICATION.md`
-- [x] Create `docs/DATA_REQUIREMENTS.md`
-- [x] Create `docs/DATABASE_SCHEMA.md`
-- [x] Create `docs/RESEARCH_METHODOLOGY.md`
-- [x] Create `docs/DATA_ENTITLEMENTS_AND_COMPLIANCE.md`
-- [x] Create `docs/IMPLEMENTATION_ROADMAP.md`
-- [x] Create `docs/REFERENCE_REGISTER.md`
-- [x] Create `docs/ADR/001-market-data-abstraction.md`
-- [x] Create `docs/ADR/002-orderflow-data-model.md`
-- [x] Create `docs/ADR/003-virtual-trading-only.md`
-- [ ] **GATE:** Human Principal review & sign-off on documentation and open decisions below.
+- [x] Consolidate root `Master_Architecture.md` with `docs/MASTER_ARCHITECTURE.md` (concise master + detailed sibling specs)
+- [x] Archive original root `Master_Architecture.md` (1,229 lines) to `docs/archive/ORIGINAL_FULL_IMPLEMENTATION_PLAN.md` with historical-reference header
+- [x] Conduct full requirements-preservation audit and create `docs/REQUIREMENTS_TRACEABILITY_REPORT.md`
+- [x] Remediate missing non-conflicting requirements into `ORDERFLOW_SPECIFICATION.md`, `DATA_REQUIREMENTS.md`, `DATABASE_SCHEMA.md`, `RESEARCH_METHODOLOGY.md`, and `DATA_ENTITLEMENTS_AND_COMPLIANCE.md`
+- [x] Designate `docs/MASTER_ARCHITECTURE.md` as authoritative and link specs + archive in `README.md` and `ADR-004`
+- [x] Standardize vendor-independent four-tier capability model (`OHLCV`, `L1`, `L2`, `L3`) separating `L2` snapshots from `L3` order events
+- [x] Lock configurable option-chain snapshot architecture (`1m` baseline; `5m` and sub-minute schema support)
+- [x] Lock technology stack & deferrals in `ADR-005` (`Python 3.12`, `uv`, `uv.lock`, Next.js/TS/Lightweight Charts custom primitives initially, PostgreSQL/TimescaleDB + Parquet/DuckDB; Redis/Kafka/microservices/Rust/MLflow/LLM runtime deferred)
+- [x] Align `TASKS.md` and `docs/IMPLEMENTATION_ROADMAP.md` (Sprints 0–9) with strict Sprint 1 boundaries
+- [x] Keep `docs/REFERENCE_REGISTER.md` intact
+- [x] Update `docs/ARCHITECT_HANDOFF_REPORT.md`
+- [ ] **GATE:** Principal Architect review & authorization to start Sprint 1.
 
 ---
 
-## Open Technical Decisions (To Resolve Before Sprint 1)
+## Remaining Unresolved Decisions & Blockers (Do Not Mark Completed Until Verified)
 
-1. **Primary Historical Data Source for NSE NIFTY/BANKNIFTY:**
-   - Which licensed vendor or exchange archive will supply initial historical data? (Determines whether Sprint 2–4 starts at `OHLCV_1M` + `OPTION_CHAIN_SNAP`, `L1_TRADE`, or `L2_MBP` / NSE TBT `L3_MBO`).
-2. **Option Chain Snapshot Frequency & Storage Target:**
-   - Confirm whether historical option chains will arrive at `1m`, `5m`, or sub-minute intervals and whether full multi-strike ticks live strictly in Parquet or summary snapshots in TimescaleDB.
-3. **Backend Package & Environment Manager:**
-   - Confirm standard Python tooling (`uv` vs `poetry` vs `pip` + `pyproject.toml`) and target Python version (`3.11` or `3.12`).
-4. **Frontend Monorepo Layout & Charting Layer:**
-   - Confirm `frontend/` Next.js App Router structure and custom Canvas/WebGL strategy alongside TradingView Lightweight Charts for footprint & heatmap panels.
-5. **Agentic Orchestrator Model Interface:**
-   - Confirm how the Sprint 7 Agentic Proposer will interface with local/API LLM providers while keeping deterministic validation strictly local in Python.
+1. **Market-Data Provider Verification & Licensing (Blocker for Sprint 2+ Real Data):**
+   - No broker or commercial vendor is committed yet. Actual capabilities (`OHLCV` vs `L1` vs `L2` snapshots vs `L3` order events), historical coverage, API limits, and licensing/redistribution rights remain **UNVERIFIED**.
+   - Until `L2`/`L3` historical feeds are licensed and verified, `L2` heatmaps, `OBI`, queue reconstruction, and historical order-event replay remain `UNAVAILABLE`.
+2. **NSE Historical Reference & Statutory Seeds (Blocker for Sprint 3 & Sprint 6):**
+   - Official NSE circulars for `NIFTY` and `BANKNIFTY` `lot_size_history` and expiry-day changes must be verified and recorded in `docs/REFERENCE_REGISTER.md`.
+   - Historical RBI T-Bill/MIBOR risk-free rate series (Sprint 3) and historical India F&O statutory fee schedules (Sprint 6) remain to be sourced.
+3. **LLM Runtime Selection (Deferred):**
+   - Explicitly deferred until Sprint 8 (Agentic Research Orchestrator).
 
 ---
 
-## Market-Data & Licensing Blockers
+## Sprint 1: Core Backend Foundation, Database & Domain Contracts *(Locked Until Sprint 0 Authorization)*
+*(Depends on: Sprint 0 approval. Explicitly excludes broker execution, live trading, strategy signals, order-flow math, ML models, LLM agents, unverified market-data integrations, and frontend build.)*
 
-- **NSE TBT (`L3_MBO`) / Deep Historical L2 (`L2_MBP`):** Full order-by-order historical NSE derivatives archives require formal licensing/commercial vendor procurement; until sourced, L2 Heatmap, Order-Book Imbalance, and Depth-Backed Absorption will remain capability-gated (`DISABLED`) on bar-only datasets.
-- **Historical Lot-Size & Expiry Shift Seed Table:** Official NSE circular dates for `NIFTY` and `BANKNIFTY` lot-size revisions and weekly/monthly expiry day changes must be verified and recorded in `REFERENCE_REGISTER.md` before seeding `lot_size_history`.
-- **Risk-Free Rate & Statutory Fee Schedule:** Verified historical RBI T-Bill/MIBOR rates and historical NSE/SEBI/STT/stamp-duty effective dates are required before Sprint 3 (IV/Greeks) and Sprint 6 (Virtual Cost Simulator).
+- [ ] Initialize Python 3.12 project with `uv`, `pyproject.toml`, and committed `uv.lock`
+- [ ] Scaffold modular `backend/` package structure, configuration (`pydantic-settings`), and structured JSON logging
+- [ ] Create FastAPI application with `/api/v1/health` endpoints
+- [ ] Implement Pydantic v2 domain contracts (`InstrumentId`, `CapabilityTier` [`OHLCV`, `L1`, `L2`, `L3`], `DataCapabilityProfile`, `ProviderEntitlement`, `VirtualOnly` ledger constraints, `CapabilityError`)
+- [ ] Create `docker-compose.yml` for PostgreSQL + TimescaleDB
+- [ ] Configure Alembic and create initial database migrations (Instrument Master, snapshots, lot-size history, sessions, capability profiles, entitlements, ingestion batches, quality events)
+- [ ] Set up Pytest foundation
+- [ ] Write automated tests for fail-closed capability enforcement (`CapabilityError` / HTTP `422`)
+- [ ] Write automated tests proving virtual-only isolation (zero broker execution modules/endpoints)
 
 ---
 
-## Upcoming Backlog (Locked Until Sprint 0 Approval)
+## Downstream Backlog (Sprints 2–9)
 
-### Sprint 1: Core Scaffold, Database & Instrument Master
-- [ ] Initialize Git repository and Python `pyproject.toml` + `backend/` layout
-- [ ] Create `docker-compose.yml` (PostgreSQL + TimescaleDB)
-- [ ] Configure Alembic and create initial migration (`instruments`, `derivatives_contracts`, `lot_size_history`, `exchange_sessions`, `data_sources`, `ingestion_batches`)
-- [ ] Implement Pydantic domain models (`InstrumentId`, `DataFidelityTier`, `CapabilityProfile`) and Fail-Closed guards
-- [ ] Implement FastAPI health/instrument endpoints + Pytest suite
+### Sprint 2: Vendor-Independent Data Layer, Parquet/DuckDB & Frontend Shell
+*(Depends on: Sprint 1; verified provider adapters gated until provider check completes)*
+- [ ] Implement vendor-independent `MarketDataPort`, timestamp normalization, QA validator, and Parquet/DuckDB archive
+- [ ] Create deterministic synthetic test fixtures
+- [ ] Initialize Next.js + TypeScript + Tailwind CSS shell (Data Health & Capability Coverage)
 
-### Sprint 2: Ingestion Pipeline, Parquet/DuckDB & Frontend Shell
-- [ ] Implement `MarketDataPort` + deterministic CSV/Parquet ingestion & QA validator
-- [ ] Implement DuckDB query layer over partitioned Parquet
-- [ ] Create synthetic deterministic test fixtures for CI
-- [ ] Initialize `frontend/` (Next.js, TypeScript, Tailwind CSS) Data Coverage Explorer
+### Sprint 3: Futures/Options Coverage & Quantitative Core
+*(Depends on: Sprint 2 + verified NSE reference seeds)*
+- [ ] NIFTY/BANKNIFTY futures & options contract discovery, `1m` baseline option-chain snapshots (`5m`/sub-minute ready), F&O linkage
+- [ ] Black-76/BSM pricer, IV solver, Greeks, stats (ADF/KPSS, OLS/HAC, factors), Hurst (R/S + DFA), Monte Carlo, VaR/ES
 
-### Sprint 3: Quantitative & Derivatives Research Core
-- [ ] Implement stats, ADF/KPSS, OLS/HAC, factor regression modules
-- [ ] Implement Hurst exponent (R/S + DFA + bootstrap CI) & Monte Carlo engine
-- [ ] Implement Black-76/Black-Scholes pricer, IV solver, Greeks, VaR/Expected Shortfall
+### Sprint 4: Order-Flow Core (`L1`+) — Footprint, Volume Profile & Delta/CVD
+*(Depends on: Sprint 2 & Sprint 3; tick-exact mode gated to verified `L1`+ data)*
+- [ ] `services/orderflow/` normalizers, aggressor classifier (`BUY`/`SELL`/`UNKNOWN` preserved), Footprint, Delta/CVD, Volume Profile (`POC`/`VAH`/`VAL`/`HVN`/`LVN`)
+- [ ] TradingView Lightweight Charts + custom chart primitives initially
 
-### Sprint 4: Order-Flow Engine (Tier 1 & 2) & Visualization
-- [ ] Implement Aggressor Classification (`OBSERVED` + Quote/Lee-Ready/Tick rules with `is_inferred` tags)
-- [ ] Implement Footprint, Delta, CVD, Volume Profile (POC, VAH, VAL, HVN, LVN), Large Trades, Absorption & Exhaustion
-- [ ] Integrate TradingView Lightweight Charts + synchronized Canvas footprint/profile overlay
+### Sprint 5: Advanced Order Flow, `L2`/`L3` Book Analytics & Replay
+*(Depends on: Sprint 4 + verified `L2` snapshot or `L3` MBO data access)*
+- [ ] Large trades, statistical Absorption/Exhaustion, `L2` spread/`OBI`/microprice/snapshot heatmap, `L3` book reconstruction/sequence-gap invalidation/event heatmap, replay
 
-### Sprint 5: L2 Order-Book Analytics, Heatmap & Replay
-- [ ] Implement OBI, microprice, book slope, Liquidity Heatmap (strictly `L2_MBP`/`L3_MBO` gated)
-- [ ] Implement deterministic Session Replay engine
+### Sprint 6: Event Studies, Strategy Research & Backtesting
+*(Depends on: Sprint 3 & Sprint 4/5)*
+- [ ] Event studies (MFE/MAE/CAR/CAV), signal lifecycle, point-in-time backtester with India F&O statutory fee & bid/ask slippage simulator
 
-### Sprint 6: Event Studies, Backtesting & Virtual Portfolio Ledger
-- [ ] Implement Event Study engine & point-in-time Backtester with India NFO cost simulator
-- [ ] Implement Virtual Portfolio Ledger (`VIRTUAL_ONLY`) and performance analytics UI
+### Sprint 7: Virtual Trading Engine & Performance Analytics (`VIRTUAL_ONLY`)
+*(Depends on: Sprint 6)*
+- [ ] Isolated virtual orders/fills/positions ledger, risk limits, stale-quote blocking, kill switches, attribution analytics
 
-### Sprint 7: ML Pipeline & Agentic Research Orchestrator
-- [ ] Implement Purged K-Fold / Walk-Forward ML pipelines (`scikit-learn`, `XGBoost`, `LightGBM`)
-- [ ] Implement `ExperimentSpec` + Deterministic Validation Gate + DSR/FDR controls
+### Sprint 8: ML Pipeline & Agentic Research Orchestrator
+*(Depends on: Sprint 6 & Sprint 7; LLM runtime selected here)*
+- [ ] Purged/embargoed K-Fold & Walk-Forward ML (`scikit-learn`, `XGBoost`, `LightGBM`), `ExperimentSpec` + deterministic validator + DSR/FDR controls
 
-### Sprint 8: Multi-Asset Extensibility & Scaling Review
-- [ ] Add global equities, FX, commodities, and crypto calendar/fee adapters
-- [ ] Evaluate Redis justification based on measured async/WS workload
+### Sprint 9: Multi-Asset Extensibility, Profiling & Hardening
+*(Depends on: Sprint 8)*
+- [ ] Global equities/FX/commodities/crypto adapters; Canvas/WebGL, Redis, Rust, or MLflow only if profiling justifies; security & entitlement audit

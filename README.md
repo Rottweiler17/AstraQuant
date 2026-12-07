@@ -1,48 +1,65 @@
 # AstraQuant
 
-**AstraQuant** is a research-first, **virtual-trading-only** quantitative research, order-flow analytics, and backtesting platform. Its initial implementation targets Indian index derivatives (**NSE NIFTY and BANKNIFTY futures and options**), built on a multi-asset architecture extensible to global equities, forex, commodities, and crypto.
+**AstraQuant** is a research-first, **virtual-trading-only** quantitative research, order-flow analytics, and backtesting platform. Its initial implementation targets Indian index derivatives (**NSE `NIFTY` and `BANKNIFTY` futures and options**), built on a vendor-independent, multi-asset architecture extensible to global equities, forex, commodities, and crypto.
+
+> **Authoritative Architecture:** [docs/MASTER_ARCHITECTURE.md](file:///d:/Trading/AstraQuant/docs/MASTER_ARCHITECTURE.md) is the **sole authoritative architecture specification** for AstraQuant (see [ADR-004](file:///d:/Trading/AstraQuant/docs/ADR/004-architecture-authority-and-consolidation.md)).  
+> **Archived Original Plan:** The original 1,229-line root `Master_Architecture.md` is preserved for historical reference at [docs/archive/ORIGINAL_FULL_IMPLEMENTATION_PLAN.md](file:///d:/Trading/AstraQuant/docs/archive/ORIGINAL_FULL_IMPLEMENTATION_PLAN.md), with full requirements audited in [docs/REQUIREMENTS_TRACEABILITY_REPORT.md](file:///d:/Trading/AstraQuant/docs/REQUIREMENTS_TRACEABILITY_REPORT.md).
 
 ---
 
 ## Core Principles
 
 - **Strictly Virtual-Only:** Zero live broker connectivity, zero order execution, and zero real-money risk.
-- **Observed vs. Inferred Separation:** Every order-flow and derivatives metric tracks exact provenance (`L3_MBO`, `L2_MBP`, `L1_TRADE`, `OHLCV`) and marks heuristic derivations explicitly (`is_inferred = true`).
-- **Capability-Gated Analytics:** Features unavailable in a given dataset (e.g., liquidity heatmaps on OHLCV-only feeds) fail closed rather than fabricating microstructure signals.
+- **Vendor-Independent Four-Tier Capabilities (`OHLCV`, `L1`, `L2`, `L3`):** Clearly distinguishes `L2` depth snapshots from `L3` order-by-order events, preserves `UNKNOWN` trade classifications, and never commits to a provider before verifying capabilities, historical coverage, API limits, and licensing.
+- **Fail-Closed Provenance:** Unsupported capabilities remain explicitly `UNAVAILABLE` (HTTP `422` / `CapabilityError`), and derived or inferred analytics carry explicit `is_inferred`, `inference_method`, and `calculation_version` metadata.
 - **Deterministic Validation:** Agentic research proposals are strictly separated from deterministic seeded computation, leakage checks, and multiple-testing controls.
 
 ---
 
-## Technology Stack
+## Approved Technology Stack
 
-- **Frontend:** Next.js, TypeScript, Tailwind CSS, TradingView Lightweight Charts (+ custom Canvas/WebGL overlays)
-- **Backend:** Python, FastAPI, Pydantic
-- **Data & Storage:** PostgreSQL, TimescaleDB, Apache Parquet, DuckDB (Redis deferred until justified)
+- **Backend:** Python 3.12 (`uv` with `pyproject.toml` and committed `uv.lock`), FastAPI, Pydantic v2, Pytest, Alembic
+- **Data & Storage:** PostgreSQL + TimescaleDB, Apache Parquet + DuckDB
 - **Quantitative & ML:** NumPy, Pandas, Polars, SciPy, Statsmodels, scikit-learn, XGBoost, LightGBM
-- **Infrastructure:** Docker Compose, Git, Pytest, Alembic
+- **Frontend (Sprint 2+):** Next.js, TypeScript (`strict: true`), Tailwind CSS, TradingView Lightweight Charts (using custom chart primitives initially; Canvas/WebGL only if later profiling justifies)
+- **Infrastructure & Deferrals:** Docker Compose, Git (`Redis`, `Kafka`, `microservices`, `Rust`, `MLflow`, and `LLM runtime selection` explicitly deferred)
 
 ---
 
 ## Documentation Index
 
+### Authoritative Architecture & Governance
 | Document | Description |
 | :--- | :--- |
+| [MASTER_ARCHITECTURE.md](file:///d:/Trading/AstraQuant/docs/MASTER_ARCHITECTURE.md) | **Authoritative** end-to-end platform architecture |
 | [AGENTS.md](file:///d:/Trading/AstraQuant/AGENTS.md) | Permanent engineering, security, architecture, and testing rules |
-| [TASKS.md](file:///d:/Trading/AstraQuant/TASKS.md) | Sprint status, open decisions, blockers, and implementation backlog |
-| [MASTER_ARCHITECTURE.md](file:///d:/Trading/AstraQuant/docs/MASTER_ARCHITECTURE.md) | End-to-end platform architecture and module boundaries |
-| [ORDERFLOW_SPECIFICATION.md](file:///d:/Trading/AstraQuant/docs/ORDERFLOW_SPECIFICATION.md) | Mathematical and capability specs for all order-flow components |
-| [DATA_REQUIREMENTS.md](file:///d:/Trading/AstraQuant/docs/DATA_REQUIREMENTS.md) | Feature-to-data contracts, NSE NFO rules, and QA checks |
+| [TASKS.md](file:///d:/Trading/AstraQuant/TASKS.md) | Sprint status, unresolved blockers, and Sprints 0–9 backlog |
+| [IMPLEMENTATION_ROADMAP.md](file:///d:/Trading/AstraQuant/docs/IMPLEMENTATION_ROADMAP.md) | Sprint-by-sprint delivery plan (Sprints 0–9) with strict Sprint 1 boundaries |
+
+### Detailed Specifications
+| Document | Description |
+| :--- | :--- |
+| [ORDERFLOW_SPECIFICATION.md](file:///d:/Trading/AstraQuant/docs/ORDERFLOW_SPECIFICATION.md) | Four-tier (`OHLCV`/`L1`/`L2`/`L3`) specs & acceptance criteria for all order-flow components |
+| [DATA_REQUIREMENTS.md](file:///d:/Trading/AstraQuant/docs/DATA_REQUIREMENTS.md) | Feature-to-data contracts, `1m` baseline option-chain cadence, and QA checks |
 | [DATABASE_SCHEMA.md](file:///d:/Trading/AstraQuant/docs/DATABASE_SCHEMA.md) | PostgreSQL/TimescaleDB DDL and Parquet/DuckDB archive layouts |
-| [RESEARCH_METHODOLOGY.md](file:///d:/Trading/AstraQuant/docs/RESEARCH_METHODOLOGY.md) | Statistical rigor, options pricing, anti-leakage ML, and deterministic validation |
-| [DATA_ENTITLEMENTS_AND_COMPLIANCE.md](file:///d:/Trading/AstraQuant/docs/DATA_ENTITLEMENTS_AND_COMPLIANCE.md) | Provider licensing boundaries, broker API limitations, and compliance rules |
-| [IMPLEMENTATION_ROADMAP.md](file:///d:/Trading/AstraQuant/docs/IMPLEMENTATION_ROADMAP.md) | Sprint-by-sprint delivery plan (Sprints 0–8) |
-| [REFERENCE_REGISTER.md](file:///d:/Trading/AstraQuant/docs/REFERENCE_REGISTER.md) | Auditable register for circulars, papers, videos, and repos |
-| [ADR-001](file:///d:/Trading/AstraQuant/docs/ADR/001-market-data-abstraction.md) | Provider-agnostic market data abstraction & capability gating |
+| [RESEARCH_METHODOLOGY.md](file:///d:/Trading/AstraQuant/docs/RESEARCH_METHODOLOGY.md) | Statistical rigor, options/F&O analysis, event studies, backtesting, virtual risk, ML, and validation |
+| [DATA_ENTITLEMENTS_AND_COMPLIANCE.md](file:///d:/Trading/AstraQuant/docs/DATA_ENTITLEMENTS_AND_COMPLIANCE.md) | Vendor-independent licensing rules, broker API limits, and compliance checks |
+
+### Architecture Decision Records, Traceability & Archive
+| Document | Description |
+| :--- | :--- |
+| [ADR-001](file:///d:/Trading/AstraQuant/docs/ADR/001-market-data-abstraction.md) | Vendor-independent market data abstraction & four-tier capability gating |
 | [ADR-002](file:///d:/Trading/AstraQuant/docs/ADR/002-orderflow-data-model.md) | Hybrid order-flow storage model & observed/inferred separation |
 | [ADR-003](file:///d:/Trading/AstraQuant/docs/ADR/003-virtual-trading-only.md) | Strict research-first, virtual-trading-only isolation |
+| [ADR-004](file:///d:/Trading/AstraQuant/docs/ADR/004-architecture-authority-and-consolidation.md) | Consolidation of original plan into `docs/MASTER_ARCHITECTURE.md` |
+| [ADR-005](file:///d:/Trading/AstraQuant/docs/ADR/005-technology-stack-and-deferrals.md) | Approved stack (`Python 3.12`, `uv`, Lightweight Charts primitives) & deferrals |
+| [REQUIREMENTS_TRACEABILITY_REPORT.md](file:///d:/Trading/AstraQuant/docs/REQUIREMENTS_TRACEABILITY_REPORT.md) | Line-by-line requirements audit from archived original plan to detailed specs |
+| [ORIGINAL_FULL_IMPLEMENTATION_PLAN.md](file:///d:/Trading/AstraQuant/docs/archive/ORIGINAL_FULL_IMPLEMENTATION_PLAN.md) | Archived original 1,229-line `Master_Architecture.md` (historical reference only) |
+| [REFERENCE_REGISTER.md](file:///d:/Trading/AstraQuant/docs/REFERENCE_REGISTER.md) | Auditable register for circulars, papers, videos, and repositories |
+| [ARCHITECT_HANDOFF_REPORT.md](file:///d:/Trading/AstraQuant/docs/ARCHITECT_HANDOFF_REPORT.md) | Copy-paste status reports for Principal Architect review |
 
 ---
 
 ## Project Status
 
-Currently in **Sprint 0 (Documentation & Architecture Review)**. No application code is implemented until Sprint 0 deliverables are reviewed and approved.
+Currently in **Sprint 0 (Requirements Preservation Audit & Documentation Organization — Awaiting Architect Authorization)**. Zero application code has been created; Sprint 1 implementation will not begin until authorized.
