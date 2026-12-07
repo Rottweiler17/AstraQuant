@@ -1,0 +1,41 @@
+"""Domain and API exception types."""
+
+from typing import Any
+
+
+class CapabilityError(Exception):
+    """Raised when an operation is unsupported by a dataset's DataCapabilityProfile."""
+
+    def __init__(
+        self,
+        message: str,
+        *,
+        code: str = "CAPABILITY_NOT_SUPPORTED_BY_DATA_SOURCE",
+        required_tier: str | None = None,
+        actual_tier: str | None = None,
+        feature: str | None = None,
+        details: dict[str, Any] | None = None,
+    ) -> None:
+        super().__init__(message)
+        self.message = message
+        self.code = code
+        self.required_tier = required_tier
+        self.actual_tier = actual_tier
+        self.feature = feature
+        self.details = details or {}
+
+    def to_payload(self) -> dict[str, Any]:
+        """Serialize error details for HTTP 422 responses and audit logging."""
+        return {
+            "error": self.code,
+            "message": self.message,
+            "feature": self.feature,
+            "required_tier": self.required_tier,
+            "actual_tier": self.actual_tier,
+            "status": "UNAVAILABLE",
+            "details": self.details,
+        }
+
+
+class VirtualExecutionProhibitedError(Exception):
+    """Raised if any component attempts non-virtual or live execution."""

@@ -1,0 +1,79 @@
+"""Canonical domain enumerations for AstraQuant."""
+
+from enum import StrEnum
+
+
+class AssetClass(StrEnum):
+    """Supported multi-asset instrument classes."""
+
+    INDEX = "INDEX"
+    EQUITY = "EQUITY"
+    FUTURE = "FUTURE"
+    OPTION = "OPTION"
+    CURRENCY = "CURRENCY"
+    COMMODITY = "COMMODITY"
+    CRYPTO = "CRYPTO"
+
+
+class ContractType(StrEnum):
+    """Derivatives contract classifications."""
+
+    FUT = "FUT"
+    CE = "CE"
+    PE = "PE"
+
+
+class ExpiryCycle(StrEnum):
+    """Derivatives contract expiry cycle."""
+
+    WEEKLY = "WEEKLY"
+    MONTHLY = "MONTHLY"
+    QUARTERLY = "QUARTERLY"
+
+
+class CapabilityTier(StrEnum):
+    """Four distinct market-data capability tiers."""
+
+    OHLCV = "OHLCV"
+    L1 = "L1"
+    L2 = "L2"
+    L3 = "L3"
+
+
+class AggressorClassification(StrEnum):
+    """Trade initiator direction preserving UNKNOWN."""
+
+    BUY = "BUY"
+    SELL = "SELL"
+    UNKNOWN = "UNKNOWN"
+
+
+class AggressorInferenceMethod(StrEnum):
+    """Provenance method for trade aggressor side."""
+
+    OBSERVED = "OBSERVED"
+    INFERRED_QUOTE_RULE = "INFERRED_QUOTE_RULE"
+    INFERRED_LEE_READY = "INFERRED_LEE_READY"
+    INFERRED_TICK_RULE = "INFERRED_TICK_RULE"
+
+
+class EntitlementVerificationStatus(StrEnum):
+    """Verification status of a provider's DataCapabilityProfile."""
+
+    VERIFIED = "VERIFIED"
+    PENDING_VERIFICATION = "PENDING_VERIFICATION"
+    REVOKED = "REVOKED"
+
+
+class EntitlementApprovalStatus(StrEnum):
+    """Legal/licensing approval status of a ProviderEntitlement."""
+
+    APPROVED = "APPROVED"
+    PENDING_REVIEW = "PENDING_REVIEW"
+    DENIED = "DENIED"
+
+
+class ExecutionMode(StrEnum):
+    """Execution mode locked exclusively to virtual simulation."""
+
+    VIRTUAL_ONLY = "VIRTUAL_ONLY"

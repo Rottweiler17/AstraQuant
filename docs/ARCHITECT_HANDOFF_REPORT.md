@@ -6,50 +6,74 @@ This document maintains a structured, copy-paste-ready engineering status report
 
 ---
 
-## Latest Report — Sprint 0: Final Corrections Applied (Awaiting Sprint 1 Authorization)
+## Latest Report — Sprint 1: Backend Foundation, Domain Contracts, Migrations & Pytest
 
 ```markdown
-# AstraQuant — Sprint 0 Final Corrections Report for Principal Architect
-Date: 2026-12-07 | Phase: Sprint 0 (Final Corrections Applied) | Status: STOPPED FOR SPRINT 1 AUTHORIZATION
+# AstraQuant — Sprint 1 Report for Principal Architect
+Date: 2026-12-07 | Phase: Sprint 1 (Core Backend Foundation) | Status: STOPPED FOR SPRINT 1 REVIEW
 
-## 1. Confirmations
-- **Zero Application Code Created:** Confirmed. No `backend/`, `frontend/`, Dockerfiles, Alembic migrations, or Sprint 1 source code files exist. Only Markdown documentation files were updated.
-- **Sprint 1 Scope Unchanged:** Strictly unchanged (repository/backend scaffolding with Python 3.12 + `uv`, FastAPI + `/api/v1/health`, Pydantic v2 domain contracts, PostgreSQL/TimescaleDB Docker Compose, Alembic initial migrations, config + structured JSON logging, Pytest foundation, fail-closed capability enforcement tests, and virtual-only isolation tests; no broker execution, live trading, strategy signals, order-flow math, ML models, LLM agents, or unverified market-data integrations).
+## 1. Architecture & Implementation Summary
+Implemented Sprint 1 strictly within the authorized boundaries:
+- **Tooling & Environment:** Installed `uv` (0.13.13) + Python 3.12.16; created `pyproject.toml`, `.python-version` (`3.12`), and deterministic `uv.lock` (42 packages resolved/installed into `.venv`).
+- **Configuration & Logging (`backend/app/core/`):**
+  - `config.py`: `pydantic-settings` `Settings` enforcing `execution_mode = "VIRTUAL_ONLY"`, `SecretStr` for `database_url`, and `masked_database_url()`.
+  - `logging.py`: `JsonLogFormatter` + `SecretMaskingFilter` emitting single-line UTC JSON logs while redacting credentials in URLs, key=value strings, and extra context dictionaries.
+  - `exceptions.py`: `CapabilityError` (serialized with `status = "UNAVAILABLE"` for HTTP 422) and `VirtualExecutionProhibitedError` (HTTP 403).
+  - `.env.example`: Environment template with placeholder local dev values and zero real secrets.
+- **Domain Contracts (`backend/app/domain/`):**
+  - `enums.py`: `AssetClass`, `ContractType`, `ExpiryCycle`, `CapabilityTier` (`OHLCV`, `L1`, `L2`, `L3`), `AggressorClassification` (`BUY`, `SELL`, `UNKNOWN`), `AggressorInferenceMethod`, `EntitlementVerificationStatus`, `EntitlementApprovalStatus`, `ExecutionMode` (`VIRTUAL_ONLY`).
+  - `instruments.py`: `InstrumentId` (with `canonical_symbol` formatter & `from_canonical()` parser) and `OptionChainCadence` (`60s` 1m baseline -> `TIMESCALEDB`, `<60s` sub-minute -> `PARQUET`).
+  - `capabilities.py`: `DataCapabilityProfile`, `FeatureCapability`, `ProviderEntitlement` with fail-closed validation (e.g., BBO-only `L1` fails closed on footprint/delta/CVD; `L2` fails closed on `L3` queue/event replay; sequence gaps invalidate `L2`/`L3` book state; `aggressor_classification_mode` labels quote-based classification `INFERRED`).
+  - `virtual.py`: `VirtualOnly` frozen model + `assert_virtual_only()` helper.
+- **Database & Alembic (`backend/app/db/`, `docker-compose.yml`, `alembic.ini`):**
+  - `docker-compose.yml`: Defines `timescale/timescaledb:latest-pg16` service with healthcheck and persistent `astraquant_pgdata` volume.
+  - `models.py` & `20261207_0001_initial_sprint1_foundation.py`: 12 Sprint 1 foundational tables (`instruments`, `instrument_snapshots`, `derivatives_contracts`, `lot_size_history`, `exchange_sessions`, `data_sources`, `data_capability_profiles`, `provider_entitlements`, `ingestion_batches`, `data_quality_events`, `virtual_portfolios` with `CHECK (execution_mode = 'VIRTUAL_ONLY')`, and `system_events`), enabling `timescaledb` extension when running on PostgreSQL.
+- **FastAPI Entry Point (`backend/app/main.py`, `backend/app/api/v1/`):**
+  - `GET /api/v1/health` (liveness + `execution_mode = "VIRTUAL_ONLY"`) and `GET /api/v1/health/ready` (database connectivity + TimescaleDB readiness; returns 503 if unhealthy).
 
-## 2. Final Corrections Applied
-1. **Portable Relative Markdown Links:**
-   - Replaced all machine-specific absolute `file:///` links across `README.md`, `TASKS.md`, `docs/MASTER_ARCHITECTURE.md`, `docs/IMPLEMENTATION_ROADMAP.md`, and `docs/REQUIREMENTS_TRACEABILITY_REPORT.md` with portable repository-relative Markdown links. Verified zero `file:///` references remain anywhere in repository Markdown files.
-2. **Order-Flow Data Capability Clarifications (`L1` Trade Prints vs. BBO-Only Quotes):**
-   - Updated `docs/ORDERFLOW_SPECIFICATION.md`, `docs/DATA_REQUIREMENTS.md`, `docs/MASTER_ARCHITECTURE.md`, and `docs/ADR/001-market-data-abstraction.md` to state explicitly:
-     - **Individual trade prints are required for genuine footprint construction** (as well as delta, CVD, and tick-exact Volume Profile).
-     - **BBO quotes alone do not provide trade volume or a genuine footprint** (BBO-only supports spread/quote monitoring only).
-     - **Quote-based aggressor classification must be labelled `INFERRED`** unless an exchange-native aggressor side is supplied.
-     - **`UNKNOWN` classifications must always be preserved** and never coerced into buy or sell volume.
-3. **Explicit Section §3 Row Added to Traceability Report:**
-   - Added an explicit `§3` row to `docs/REQUIREMENTS_TRACEABILITY_REPORT.md` mapping the archived original high-level system architecture (`Overall architecture` pipeline) to `docs/MASTER_ARCHITECTURE.md` (§3 High-Level System Architecture & §4 Core Domain Subsystems).
+## 2. Files Created / Modified
+Created:
+- `.python-version`, `.env.example`, `pyproject.toml`, `uv.lock`, `docker-compose.yml`, `alembic.ini`
+- `backend/__init__.py`, `backend/app/__init__.py`, `backend/app/main.py`
+- `backend/app/core/__init__.py`, `config.py`, `logging.py`, `exceptions.py`
+- `backend/app/domain/__init__.py`, `enums.py`, `virtual.py`, `instruments.py`, `capabilities.py`
+- `backend/app/db/__init__.py`, `base.py`, `session.py`, `models.py`
+- `backend/app/db/migrations/env.py`, `script.py.mako`, `versions/20261207_0001_initial_sprint1_foundation.py`
+- `backend/app/api/__init__.py`, `backend/app/api/v1/__init__.py`, `router.py`, `health.py`
+- `tests/conftest.py`, `test_config_and_logging.py`, `test_domain_contracts.py`, `test_capability_gating.py`, `test_virtual_only_isolation.py`, `test_health_endpoints.py`, `test_database_and_migrations.py`
 
-## 3. Complete Changed-File List (This Turn)
-- `README.md` (converted links to portable relative paths)
-- `TASKS.md` (converted link to relative path; recorded Sprint 0 final corrections)
-- `docs/IMPLEMENTATION_ROADMAP.md` (converted link to relative path)
-- `docs/MASTER_ARCHITECTURE.md` (converted links to relative paths; clarified `L1` trade-print vs BBO-only capability rules; aligned `Sprint 8 LLM` deferral reference)
-- `docs/ADR/001-market-data-abstraction.md` (clarified `L1` trade-print requirement vs BBO-only quotes, `INFERRED` label, and `UNKNOWN` preservation)
-- `docs/ORDERFLOW_SPECIFICATION.md` (clarified `L1` table row, §3.1 `INFERRED`/`UNKNOWN` aggressor rules, and §3.2 individual trade-print requirement for footprint)
-- `docs/DATA_REQUIREMENTS.md` (clarified Order Flow Core `L1` trade-print requirement, `INFERRED` quote classification, and `UNKNOWN` preservation)
-- `docs/REQUIREMENTS_TRACEABILITY_REPORT.md` (converted links to relative paths; added explicit `§3` row)
-- `docs/ARCHITECT_HANDOFF_REPORT.md` (updated with this final Sprint 0 report)
+Modified:
+- `TASKS.md`, `docs/ARCHITECT_HANDOFF_REPORT.md`
 
-## 4. Requested Next Step
-Issue formal authorization to begin **Sprint 1** implementation under the locked scope.
+## 3. Commands Executed & Observed Results
+- `uv python pin 3.12; uv lock; uv sync --python 3.12` -> Exit 0 (42 packages installed in `.venv` under CPython 3.12.16).
+- `uv run pytest -v` -> **25 passed** in 1.99s (0 failed, 0 skipped).
+- `uv run ruff check backend tests` -> **All checks passed!** (0 errors).
+- `uv run mypy backend tests` -> **Success: no issues found in 29 source files**.
+- Live Uvicorn check (`uvicorn backend.app.main:app --host 127.0.0.1 --port 8765` + `GET /api/v1/health`) -> Exit 0; returned `{"status":"ok","app_name":"AstraQuant","version":"0.1.0","environment":"development","execution_mode":"VIRTUAL_ONLY","ts_utc":"..."}`.
+
+## 4. Database Migration Results
+- Alembic `upgrade head` -> `downgrade base` -> `upgrade head` executed and passed against a clean temporary SQLite database in `tests/test_database_and_migrations.py`, verifying all 12 tables and `CHECK (execution_mode = 'VIRTUAL_ONLY')` enforcement.
+- **Not Executed Live on TimescaleDB:** Docker / Docker Desktop is not installed on this Windows host, so `docker compose up -d` and live PostgreSQL + TimescaleDB migration execution could not run in this environment.
+
+## 5. Known Limitations & Remaining Sprint 1 Tasks
+- **Remaining Host Task:** Install/start Docker Desktop, run `docker compose up -d`, verify `timescaledb` readiness via `/api/v1/health/ready`, and execute `uv run alembic upgrade head` against the live PostgreSQL + TimescaleDB container.
+- Starlette `TestClient` logs a deprecation warning about `httpx2` (does not affect runtime or test assertions).
+
+## 6. Virtual-Only Isolation Confirmation
+- Confirmed via `tests/test_virtual_only_isolation.py` (AST import scan over `backend/`, FastAPI route scan verifying only `GET`/`HEAD`/`OPTIONS` health routes and zero `/orders`, `/place-order`, `/modify-order`, `/cancel-order`, `/broker`, `/execute` routes, `VirtualOnly` strict validation, and DB `CHECK` constraint): **zero live execution functionality, broker execution SDKs, strategy signals, order-flow math, ML models, LLM agents, or frontend code exist.**
+
+## 7. Next Step
+Review Sprint 1 deliverables, verify live Docker Compose + Alembic execution on a Docker-enabled host, and issue Sprint 2 authorization when ready.
 ```
 
 ---
 
-## Archive — Earlier Sprint 0 Reports
+## Archive — Sprint 0 Reports
 
 <details>
-<summary>2026-12-07 — Sprint 0 Archival, Requirements Preservation Audit, Review Corrections & Initial Handoff</summary>
+<summary>2026-12-07 — Sprint 0 Final Corrections, Archival, Audit & Initial Handoff</summary>
 
-- Archived original root `Master_Architecture.md` to `docs/archive/ORIGINAL_FULL_IMPLEMENTATION_PLAN.md`, created `docs/REQUIREMENTS_TRACEABILITY_REPORT.md`, remediated missing requirements into detailed specs, added `ADR-004` and `ADR-005`, updated `ADR-001` and `ADR-002`, locked `1m` option-chain baseline, `Python 3.12` + `uv`, `OHLCV`/`L1`/`L2`/`L3` tiers, and strict Sprint 1 boundaries.
+- Completed Sprint 0 documentation, `ADR-001` through `ADR-005`, archival of original plan to `docs/archive/ORIGINAL_FULL_IMPLEMENTATION_PLAN.md`, `docs/REQUIREMENTS_TRACEABILITY_REPORT.md`, portable relative links, `L1` trade-print vs BBO-only clarifications, and Sprint 0 approval.
 
 </details>

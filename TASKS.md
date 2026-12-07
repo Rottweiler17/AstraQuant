@@ -1,12 +1,12 @@
 # TASKS.md — AstraQuant Implementation Roadmap & Sprint Tracker
 
-**Current Phase:** Sprint 0 — Archival, Requirements Audit & Specification Alignment  
-**Gate Status:** **STOPPED FOR ARCHITECT AUTHORIZATION** *(Do not implement Sprint 1 code until reviewed and approved.)*  
+**Current Phase:** Sprint 1 — Backend Foundation, Database & Domain Contracts *(Implemented — Pending Docker/TimescaleDB Host Verification & Sprint 2 Authorization)*  
+**Gate Status:** **STOPPED AFTER SPRINT 1** *(Do not begin Sprint 2 until Principal Architect reviews Sprint 1.)*  
 **Authoritative Architecture:** [docs/MASTER_ARCHITECTURE.md](docs/MASTER_ARCHITECTURE.md)
 
 ---
 
-## Sprint 0: Project Foundation, Consolidation, Audit & ADRs *(Completed — Awaiting Architect Sign-Off)*
+## Sprint 0: Project Foundation, Consolidation, Audit & ADRs *(Approved)*
 
 - [x] Consolidate root `Master_Architecture.md` with `docs/MASTER_ARCHITECTURE.md` (concise master + detailed sibling specs)
 - [x] Archive original root `Master_Architecture.md` (1,229 lines) to `docs/archive/ORIGINAL_FULL_IMPLEMENTATION_PLAN.md` with historical-reference header
@@ -20,7 +20,7 @@
 - [x] Keep `docs/REFERENCE_REGISTER.md` intact
 - [x] Update `docs/ARCHITECT_HANDOFF_REPORT.md`
 - [x] Apply final Sprint 0 corrections: portable relative Markdown links, `L1` trade-print vs BBO-only footprint clarification (`INFERRED` + `UNKNOWN` preserved), and explicit `§3` traceability row
-- [ ] **GATE:** Principal Architect formal authorization to start Sprint 1.
+- [x] **GATE:** Principal Architect formal authorization to start Sprint 1.
 
 ---
 
@@ -37,18 +37,18 @@
 
 ---
 
-## Sprint 1: Core Backend Foundation, Database & Domain Contracts *(Locked Until Sprint 0 Authorization)*
-*(Depends on: Sprint 0 approval. Explicitly excludes broker execution, live trading, strategy signals, order-flow math, ML models, LLM agents, unverified market-data integrations, and frontend build.)*
+## Sprint 1: Core Backend Foundation, Database & Domain Contracts *(Implemented — Stopped for Review)*
+*(Explicitly excludes broker execution, live trading, strategy signals, order-flow math, ML models, LLM agents, unverified market-data integrations, and frontend build.)*
 
-- [ ] Initialize Python 3.12 project with `uv`, `pyproject.toml`, and committed `uv.lock`
-- [ ] Scaffold modular `backend/` package structure, configuration (`pydantic-settings`), and structured JSON logging
-- [ ] Create FastAPI application with `/api/v1/health` endpoints
-- [ ] Implement Pydantic v2 domain contracts (`InstrumentId`, `CapabilityTier` [`OHLCV`, `L1`, `L2`, `L3`], `DataCapabilityProfile`, `ProviderEntitlement`, `VirtualOnly` ledger constraints, `CapabilityError`)
-- [ ] Create `docker-compose.yml` for PostgreSQL + TimescaleDB
-- [ ] Configure Alembic and create initial database migrations (Instrument Master, snapshots, lot-size history, sessions, capability profiles, entitlements, ingestion batches, quality events)
-- [ ] Set up Pytest foundation
-- [ ] Write automated tests for fail-closed capability enforcement (`CapabilityError` / HTTP `422`)
-- [ ] Write automated tests proving virtual-only isolation (zero broker execution modules/endpoints)
+- [x] Initialize Python 3.12 project with `uv`, `pyproject.toml`, `.python-version`, and committed `uv.lock`
+- [x] Scaffold modular `backend/` package structure, configuration (`pydantic-settings`), `.env.example`, and structured JSON logging with secret redaction
+- [x] Create FastAPI application with `/api/v1/health` and `/api/v1/health/ready` endpoints
+- [x] Implement Pydantic v2 domain contracts (`InstrumentId`, `CapabilityTier` [`OHLCV`, `L1`, `L2`, `L3`], `DataCapabilityProfile`, `ProviderEntitlement`, `VirtualOnly`, `CapabilityError`, `OptionChainCadence`)
+- [x] Create `docker-compose.yml` for PostgreSQL + TimescaleDB (`timescale/timescaledb:latest-pg16`)
+- [x] Configure SQLAlchemy + Alembic and create initial migration (`20261207_0001_initial_sprint1_foundation.py`) covering 12 foundational tables
+- [x] Set up Pytest foundation (`25 passed` across config/logging, domain contracts, fail-closed capability gating, virtual-only isolation, health endpoints, and SQLite Alembic upgrade/downgrade roundtrip), plus `ruff check` and `mypy` (`0 issues`)
+- [ ] Start live PostgreSQL + TimescaleDB container via `docker compose up -d` and execute `uv run alembic upgrade head` against live TimescaleDB *(blocked on host: Docker Desktop is not installed on this Windows machine)*
+- [ ] **GATE:** Principal Architect Sprint 1 sign-off & Sprint 2 authorization.
 
 ---
 
