@@ -1,6 +1,6 @@
 # AstraQuant — Database & Storage Schema
 
-**Status:** Implemented through Sprint 3A (`20261208_0006`; Sprint 0, Sprint 1 & Sprint 2 Approved; Sprint 3A Awaiting Final Acceptance; Sprint 3B+ Target Schema)  
+**Status:** Implemented through Sprint 3A Review Corrections (`20261208_0007`; Sprint 0, Sprint 1 & Sprint 2 Approved; Sprint 3A Awaiting Final Acceptance; Sprint 3B+ Target Schema)  
 **Storage Engines:** PostgreSQL + TimescaleDB (Relational, Metadata, Capability Profiles, Aggregated Series, Virtual Ledger) & Apache Parquet + DuckDB (High-Density Ticks, L2 Depth Snapshots, L3 Order Events, Sub-Minute Option Chains)  
 **Migrations:** Alembic (for all PostgreSQL/TimescaleDB DDL)
 
@@ -70,16 +70,19 @@ CREATE TABLE derivatives_contracts (
 );
 
 CREATE TABLE lot_size_history (
-    id                  BIGSERIAL PRIMARY KEY,
-    venue               TEXT NOT NULL,
-    base_symbol         TEXT NOT NULL,
-    effective_from      DATE NOT NULL,
-    effective_to        DATE,                      -- NULL if current
-    lot_size            INTEGER NOT NULL CHECK (lot_size > 0),
-    source_circular_ref TEXT,
-    verification_status TEXT NOT NULL DEFAULT 'VERIFIED',
-    notes               TEXT NOT NULL DEFAULT '',
-    UNIQUE (venue, base_symbol, effective_from)
+    id                   BIGSERIAL PRIMARY KEY,
+    venue                TEXT NOT NULL,
+    base_symbol          TEXT NOT NULL,
+    expiry_cycle         TEXT NOT NULL DEFAULT 'ALL' CHECK (expiry_cycle IN ('ALL', 'WEEKLY', 'MONTHLY', 'QUARTERLY', 'HALF_YEARLY')),
+    effective_from       DATE NOT NULL,
+    effective_to         DATE,                     -- NULL if current
+    contract_expiry_from DATE,                     -- matches expiry_date >= bound when set
+    contract_expiry_to   DATE,                     -- matches expiry_date <= bound when set
+    lot_size             INTEGER NOT NULL CHECK (lot_size > 0),
+    source_circular_ref  TEXT,
+    verification_status  TEXT NOT NULL DEFAULT 'VERIFIED',
+    notes                TEXT NOT NULL DEFAULT '',
+    UNIQUE (venue, base_symbol, expiry_cycle, effective_from, contract_expiry_from)
 );
 
 CREATE TABLE tick_size_history (
@@ -96,6 +99,22 @@ CREATE TABLE tick_size_history (
     verification_status  TEXT NOT NULL DEFAULT 'VERIFIED',
     notes                TEXT NOT NULL DEFAULT '',
     UNIQUE (venue, base_symbol, contract_type, effective_from, min_underlying_level)
+);
+
+CREATE TABLE monthly_index_tick_determinations (
+    id                     BIGSERIAL PRIMARY KEY,
+    venue                  TEXT NOT NULL,
+    base_symbol            TEXT NOT NULL,
+    applicable_year        INTEGER NOT NULL,
+    applicable_month       INTEGER NOT NULL CHECK (applicable_month >= 1 AND applicable_month <= 12),
+    observation_date       DATE NOT NULL,          -- strictly prior month-end close date
+    underlying_close_level NUMERIC(18, 4) NOT NULL CHECK (underlying_close_level > 0),
+    determined_tick_size   NUMERIC(18, 8) NOT NULL CHECK (determined_tick_size > 0),
+    source_circular_ref    TEXT NOT NULL DEFAULT 'NSE/FAOP/67135',
+    observation_source     TEXT NOT NULL,
+    verification_status    TEXT NOT NULL DEFAULT 'VERIFIED',
+    notes                  TEXT NOT NULL DEFAULT '',
+    UNIQUE (venue, base_symbol, applicable_year, applicable_month)
 );
 
 CREATE TABLE contract_specifications (

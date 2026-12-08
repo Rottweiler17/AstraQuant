@@ -19,6 +19,7 @@ from backend.app.db.models import (
     InstrumentModel,
     InstrumentSnapshotModel,
     LotSizeHistoryModel,
+    MonthlyIndexTickDeterminationModel,
     OhlcvBarModel,
     OptionChainSnapshotModel,
     StrikeSchemeModel,
@@ -32,6 +33,7 @@ from backend.app.domain.contracts import (
     FuturesContractSpec,
     FuturesOptionsLinkage,
     LotSizeRevision,
+    MonthlyTickDetermination,
     OptionsContractSpec,
     StrikeSchemeRule,
     TickSizeRule,
@@ -46,6 +48,8 @@ from backend.app.domain.enums import (
 )
 
 _IST = ZoneInfo("Asia/Kolkata")
+_VALID_TRADING_SESSION_TYPES = frozenset({"REGULAR", "SPECIAL_MUHURAT", "TRADING"})
+_TIERED_TICK_EFFECTIVE_START = date(2025, 4, 15)
 
 
 def _as_of_utc_end(as_of_date: date) -> datetime:
@@ -59,48 +63,120 @@ def _is_effective(effective_from: date, effective_to: date | None, as_of_date: d
     return effective_to is None or effective_to >= as_of_date
 
 
+def _matches_contract_lot_rule(
+    row: LotSizeHistoryModel,
+    *,
+    as_of_date: date,
+    expiry_cycle: str | None,
+    expiry_date: date | None,
+) -> bool:
+    if not _is_effective(row.effective_from, row.effective_to, as_of_date):
+        return False
+    if expiry_cycle is not None and row.expiry_cycle not in ("ALL", expiry_cycle):
+        return False
+    if expiry_date is not None:
+        if row.contract_expiry_from is not None and expiry_date < row.contract_expiry_from:
+            return False
+        if row.contract_expiry_to is not None and expiry_date > row.contract_expiry_to:
+            return False
+    return True
+
+
 def _derive_holiday_adjusted_expiry(
     session: Session,
     *,
     venue: str,
     scheduled_date: date,
     holiday_rule: str,
-) -> tuple[date, bool, str | None]:
-    """Adjust scheduled expiry date against exchange_sessions holidays."""
+) -> tuple[date, bool, VerificationStatus, str | None]:
+    """Fail-closed expiry validation requiring explicit verified exchange_sessions evidence.
+
+    Never assumes a missing calendar date is a trading day and never invents a preceding
+    trading day via weekday heuristics.
+    """
     sessions = {
         row.session_date: row
         for row in session.execute(
             select(ExchangeSessionModel).where(
                 ExchangeSessionModel.venue == venue,
-                ExchangeSessionModel.session_date >= scheduled_date - timedelta(days=7),
-                ExchangeSessionModel.session_date <= scheduled_date + timedelta(days=7),
+                ExchangeSessionModel.session_date >= scheduled_date - timedelta(days=14),
+                ExchangeSessionModel.session_date <= scheduled_date,
             )
         ).scalars()
     }
     sess = sessions.get(scheduled_date)
-    if sess is None or sess.session_type.upper() != "HOLIDAY":
-        return scheduled_date, False, None
+    if sess is None:
+        return (
+            scheduled_date,
+            False,
+            VerificationStatus.UNVERIFIED,
+            f"UNAVAILABLE: Missing exchange_sessions record for scheduled expiry "
+            f"{scheduled_date.isoformat()}; cannot confirm trading day vs holiday.",
+        )
 
-    if holiday_rule == "PRECEDING_TRADING_DAY":
-        cursor = scheduled_date - timedelta(days=1)
-        for _ in range(10):
-            cand = sessions.get(cursor)
-            if cand is not None and cand.session_type.upper() != "HOLIDAY":
-                return (
-                    cursor,
-                    True,
-                    f"Holiday on {scheduled_date.isoformat()} ({sess.notes or 'HOLIDAY'}); "
-                    f"moved to preceding trading day {cursor.isoformat()}",
-                )
-            if cand is None and cursor.weekday() < 5:
-                return (
-                    cursor,
-                    True,
-                    f"Holiday on {scheduled_date.isoformat()} ({sess.notes or 'HOLIDAY'}); "
-                    f"moved to preceding weekday {cursor.isoformat()}",
-                )
+    sess_type = sess.session_type.upper()
+    if sess_type in _VALID_TRADING_SESSION_TYPES:
+        return (
+            scheduled_date,
+            False,
+            VerificationStatus.VERIFIED,
+            f"Verified trading session ({sess.session_type}) on {scheduled_date.isoformat()}.",
+        )
+
+    if sess_type != "HOLIDAY":
+        return (
+            scheduled_date,
+            False,
+            VerificationStatus.UNVERIFIED,
+            f"UNVERIFIED session_type '{sess.session_type}' on {scheduled_date.isoformat()}.",
+        )
+
+    if holiday_rule != "PRECEDING_TRADING_DAY":
+        return (
+            scheduled_date,
+            False,
+            VerificationStatus.UNVERIFIED,
+            f"UNAVAILABLE: Holiday adjustment rule '{holiday_rule}' cannot resolve.",
+        )
+
+    cursor = scheduled_date - timedelta(days=1)
+    for _ in range(14):
+        cand = sessions.get(cursor)
+        if cand is None:
+            return (
+                scheduled_date,
+                False,
+                VerificationStatus.UNVERIFIED,
+                f"UNAVAILABLE: Scheduled expiry {scheduled_date.isoformat()} is HOLIDAY, "
+                f"but calendar record for preceding date {cursor.isoformat()} is missing.",
+            )
+        cand_type = cand.session_type.upper()
+        if cand_type in _VALID_TRADING_SESSION_TYPES:
+            return (
+                cursor,
+                True,
+                VerificationStatus.VERIFIED,
+                f"Holiday on {scheduled_date.isoformat()} ({sess.notes or 'HOLIDAY'}); "
+                f"moved to verified preceding trading session {cursor.isoformat()} "
+                f"({cand.session_type}).",
+            )
+        if cand_type == "HOLIDAY":
             cursor -= timedelta(days=1)
-    return scheduled_date, False, None
+            continue
+        return (
+            scheduled_date,
+            False,
+            VerificationStatus.UNVERIFIED,
+            f"UNVERIFIED session_type '{cand.session_type}' on {cursor.isoformat()}.",
+        )
+
+    return (
+        scheduled_date,
+        False,
+        VerificationStatus.UNVERIFIED,
+        f"UNAVAILABLE: No verified preceding trading session found within 14 days of "
+        f"{scheduled_date.isoformat()}.",
+    )
 
 
 class ContractDiscoveryService:
@@ -135,15 +211,43 @@ class ContractDiscoveryService:
             for r in rows
         ]
 
-    def resolve_effective_lot_size(
+    def resolve_contract_lot_size(
         self,
         session: Session,
         *,
         venue: str,
         base_symbol: str,
         as_of_date: date,
+        expiry_cycle: str | None = None,
+        expiry_date: date | None = None,
+        master_snapshot: InstrumentSnapshotModel | None = None,
     ) -> LotSizeRevision | None:
-        """Resolve effective historical lot size as-of date, preferring VERIFIED circular rules."""
+        """Resolve contract lot size respecting authoritative snapshot -> circular rule -> None."""
+        # 1. Verified master snapshot on this exact contract is authoritative.
+        if (
+            master_snapshot is not None
+            and master_snapshot.verification_status == VerificationStatus.VERIFIED.value
+        ):
+            eff = expiry_date or master_snapshot.as_of_date
+            cyc = cast(
+                Literal["ALL", "WEEKLY", "MONTHLY", "QUARTERLY", "HALF_YEARLY"],
+                expiry_cycle or "ALL",
+            )
+            return LotSizeRevision(
+                venue=venue.upper(),
+                base_symbol=base_symbol.upper(),
+                expiry_cycle=cyc,
+                effective_from=master_snapshot.as_of_date,
+                effective_to=master_snapshot.as_of_date,
+                contract_expiry_from=eff,
+                contract_expiry_to=eff,
+                lot_size=master_snapshot.lot_size,
+                source_circular_ref=master_snapshot.source_reference or master_snapshot.provider_id,
+                verification_status=VerificationStatus.VERIFIED,
+                lot_size_source="MASTER_SNAPSHOT",
+                notes="Authoritative observed contract-master snapshot lot size.",
+            )
+
         rows = (
             session.execute(
                 select(LotSizeHistoryModel)
@@ -159,32 +263,129 @@ class ContractDiscoveryService:
         candidates = [
             r
             for r in rows
-            if _is_effective(r.effective_from, r.effective_to, as_of_date)
+            if _matches_contract_lot_rule(
+                r,
+                as_of_date=as_of_date,
+                expiry_cycle=expiry_cycle,
+                expiry_date=expiry_date,
+            )
             and r.source_circular_ref != "SYNTHETIC_PLACEHOLDER_PENDING_NSE_CIRCULAR"
         ]
-        if not candidates:
-            candidates = [
-                r for r in rows if _is_effective(r.effective_from, r.effective_to, as_of_date)
-            ]
-        if not candidates:
+
+        # When queried without specific expiry_cycle / expiry_date during a multi-lot transition,
+        # never flatten conflicting active lot sizes into one wrong underlying-wide number.
+        if (
+            candidates
+            and (expiry_cycle is None or expiry_date is None)
+            and len({r.lot_size for r in candidates}) > 1
+        ):
             return None
-        # Prefer verified circular rules over unverified/placeholder seed rows.
-        candidates.sort(
-            key=lambda r: (
-                0 if r.verification_status == VerificationStatus.VERIFIED.value else 1,
-                -r.effective_from.toordinal(),
+
+        if candidates:
+            candidates.sort(
+                key=lambda r: (
+                    0 if r.verification_status == VerificationStatus.VERIFIED.value else 1,
+                    0 if r.expiry_cycle != "ALL" else 1,
+                    0 if r.contract_expiry_from is not None else 1,
+                    -r.effective_from.toordinal(),
+                )
             )
+            chosen = candidates[0]
+            return LotSizeRevision(
+                venue=chosen.venue,
+                base_symbol=chosen.base_symbol,
+                expiry_cycle=cast(
+                    Literal["ALL", "WEEKLY", "MONTHLY", "QUARTERLY", "HALF_YEARLY"],
+                    chosen.expiry_cycle,
+                ),
+                effective_from=chosen.effective_from,
+                effective_to=chosen.effective_to,
+                contract_expiry_from=chosen.contract_expiry_from,
+                contract_expiry_to=chosen.contract_expiry_to,
+                lot_size=chosen.lot_size,
+                source_circular_ref=chosen.source_circular_ref,
+                verification_status=VerificationStatus(chosen.verification_status),
+                lot_size_source="CIRCULAR_RULE",
+                notes=chosen.notes,
+            )
+
+        # Preserve unverified snapshot lot when no circular rule exists, tagged UNVERIFIED.
+        if master_snapshot is not None:
+            cyc = cast(
+                Literal["ALL", "WEEKLY", "MONTHLY", "QUARTERLY", "HALF_YEARLY"],
+                expiry_cycle or "ALL",
+            )
+            return LotSizeRevision(
+                venue=venue.upper(),
+                base_symbol=base_symbol.upper(),
+                expiry_cycle=cyc,
+                effective_from=master_snapshot.as_of_date,
+                effective_to=master_snapshot.as_of_date,
+                contract_expiry_from=expiry_date,
+                contract_expiry_to=expiry_date,
+                lot_size=master_snapshot.lot_size,
+                source_circular_ref=master_snapshot.source_reference or master_snapshot.provider_id,
+                verification_status=VerificationStatus.UNVERIFIED,
+                lot_size_source="MASTER_SNAPSHOT_UNVERIFIED",
+                notes="Observed snapshot without verified circular corroboration.",
+            )
+
+        return None
+
+    def resolve_effective_lot_size(
+        self,
+        session: Session,
+        *,
+        venue: str,
+        base_symbol: str,
+        as_of_date: date,
+        expiry_cycle: str | None = None,
+        expiry_date: date | None = None,
+    ) -> LotSizeRevision | None:
+        """Backward-compatible alias delegating to contract-specific lot-size resolution."""
+        return self.resolve_contract_lot_size(
+            session,
+            venue=venue,
+            base_symbol=base_symbol,
+            as_of_date=as_of_date,
+            expiry_cycle=expiry_cycle,
+            expiry_date=expiry_date,
         )
-        chosen = candidates[0]
-        return LotSizeRevision(
-            venue=chosen.venue,
-            base_symbol=chosen.base_symbol,
-            effective_from=chosen.effective_from,
-            effective_to=chosen.effective_to,
-            lot_size=chosen.lot_size,
-            source_circular_ref=chosen.source_circular_ref,
-            verification_status=VerificationStatus(chosen.verification_status),
-            notes=chosen.notes,
+
+    def resolve_futures_tick_determination(
+        self,
+        session: Session,
+        *,
+        venue: str,
+        base_symbol: str,
+        as_of_date: date,
+    ) -> MonthlyTickDetermination | None:
+        """Resolve NSE/FAOP/67135 monthly FUTIDX tick size from prior month-end index close.
+
+        Never substitutes current-day spot price for a missing prior-month-end observation.
+        """
+        row = session.execute(
+            select(MonthlyIndexTickDeterminationModel).where(
+                MonthlyIndexTickDeterminationModel.venue == venue.upper(),
+                MonthlyIndexTickDeterminationModel.base_symbol == base_symbol.upper(),
+                MonthlyIndexTickDeterminationModel.applicable_year == as_of_date.year,
+                MonthlyIndexTickDeterminationModel.applicable_month == as_of_date.month,
+            )
+        ).scalar_one_or_none()
+        if row is None:
+            return None
+        return MonthlyTickDetermination(
+            venue=row.venue,
+            base_symbol=row.base_symbol,
+            applicable_year=row.applicable_year,
+            applicable_month=row.applicable_month,
+            observation_date=row.observation_date,
+            underlying_close_level=row.underlying_close_level,
+            determined_tick_size=row.determined_tick_size,
+            source_circular_ref=row.source_circular_ref,
+            observation_source=row.observation_source,
+            verification_status=VerificationStatus(row.verification_status),
+            notes=row.notes,
         )
 
     def _resolve_reference_price(
@@ -233,6 +434,7 @@ class ContractDiscoveryService:
         venue: str = "NSE",
         as_of_date: date | None = None,
         expiry_date: date | None = None,
+        expiry_cycle: str | None = None,
         strikes_above: int = 2,
         strikes_below: int = 2,
         reference_price: Decimal | None = None,
@@ -327,24 +529,48 @@ class ContractDiscoveryService:
             LotSizeRevision(
                 venue=r.venue,
                 base_symbol=r.base_symbol,
+                expiry_cycle=cast(
+                    Literal["ALL", "WEEKLY", "MONTHLY", "QUARTERLY", "HALF_YEARLY"],
+                    r.expiry_cycle,
+                ),
                 effective_from=r.effective_from,
                 effective_to=r.effective_to,
+                contract_expiry_from=r.contract_expiry_from,
+                contract_expiry_to=r.contract_expiry_to,
                 lot_size=r.lot_size,
                 source_circular_ref=r.source_circular_ref,
                 verification_status=VerificationStatus(r.verification_status),
+                lot_size_source="CIRCULAR_RULE",
                 notes=r.notes,
             )
             for r in all_lot_rows
             if r.source_circular_ref != "SYNTHETIC_PLACEHOLDER_PENDING_NSE_CIRCULAR"
         ]
-        active_lot = self.resolve_effective_lot_size(
-            session, venue=normalized_venue, base_symbol=normalized_symbol, as_of_date=query_date
+        active_lot = self.resolve_contract_lot_size(
+            session,
+            venue=normalized_venue,
+            base_symbol=normalized_symbol,
+            as_of_date=query_date,
+            expiry_cycle=expiry_cycle,
+            expiry_date=expiry_date,
         )
         if active_lot is None:
-            unavailable_reasons.append(
-                f"Historical lot size UNVERIFIED for {normalized_symbol} "
-                f"on {query_date.isoformat()}."
-            )
+            matching_multi = [
+                r
+                for r in all_lot_rows
+                if _is_effective(r.effective_from, r.effective_to, query_date)
+                and r.source_circular_ref != "SYNTHETIC_PLACEHOLDER_PENDING_NSE_CIRCULAR"
+            ]
+            if matching_multi:
+                unavailable_reasons.append(
+                    f"Contract-specific lot sizes active on {query_date.isoformat()} "
+                    "(NSE/FAOP/70616); select expiry_cycle & expiry_date or inspect rows."
+                )
+            else:
+                unavailable_reasons.append(
+                    f"Historical lot size UNVERIFIED for {normalized_symbol} "
+                    f"on {query_date.isoformat()}."
+                )
         elif active_lot.verification_status == VerificationStatus.UNVERIFIED:
             unavailable_reasons.append(
                 f"Active lot size for {normalized_symbol} on {query_date.isoformat()} "
@@ -386,6 +612,19 @@ class ContractDiscoveryService:
             if _is_effective(r.effective_from, r.effective_to, query_date)
         ]
 
+        monthly_fut_tick = self.resolve_futures_tick_determination(
+            session,
+            venue=normalized_venue,
+            base_symbol=normalized_symbol,
+            as_of_date=query_date,
+        )
+        if query_date >= _TIERED_TICK_EFFECTIVE_START and monthly_fut_tick is None:
+            unavailable_reasons.append(
+                f"FUTIDX monthly tick determination (NSE/FAOP/67135) UNAVAILABLE for "
+                f"{normalized_symbol} {query_date.year}-{query_date.month:02d}: "
+                "prior month-end closing index observation missing."
+            )
+
         scheme_rows = (
             session.execute(
                 select(StrikeSchemeModel)
@@ -417,6 +656,14 @@ class ContractDiscoveryService:
             for r in scheme_rows
             if _is_effective(r.effective_from, r.effective_to, query_date)
         ]
+        if any(
+            s.verification_status == VerificationStatus.UNVERIFIED
+            for s in active_strike_schemes
+        ):
+            unavailable_reasons.append(
+                "One or more active strike_schemes have UNVERIFIED historical effective circulars "
+                "(REF-GAP-003); actual persisted contract-master strikes remain authoritative."
+            )
 
         holiday_rule = (
             active_spec.holiday_adjustment_rule
@@ -437,17 +684,18 @@ class ContractDiscoveryService:
         )
         expiry_calendar: list[ExpiryCalendarEntry] = []
         for cal_row in cal_rows:
-            adjusted_date, was_adj, adj_reason = _derive_holiday_adjusted_expiry(
+            adjusted_date, was_adj, cal_verif, adj_reason = _derive_holiday_adjusted_expiry(
                 session,
                 venue=normalized_venue,
                 scheduled_date=cal_row.scheduled_date,
                 holiday_rule=holiday_rule,
             )
-            resolved_expiry = (
-                adjusted_date
-                if (was_adj and not cal_row.is_holiday_adjusted)
-                else cal_row.expiry_date
-            )
+            if cal_verif == VerificationStatus.UNVERIFIED:
+                unavailable_reasons.append(
+                    adj_reason
+                    or f"Calendar coverage UNVERIFIED for {cal_row.scheduled_date.isoformat()}."
+                )
+            resolved_expiry = adjusted_date if was_adj else cal_row.expiry_date
             expiry_calendar.append(
                 ExpiryCalendarEntry(
                     venue=cal_row.venue,
@@ -456,13 +704,12 @@ class ContractDiscoveryService:
                     scheduled_date=cal_row.scheduled_date,
                     expiry_cycle=ExpiryCycle(cal_row.expiry_cycle),
                     is_holiday_adjusted=cal_row.is_holiday_adjusted or was_adj,
-                    adjustment_reason=cal_row.adjustment_reason or adj_reason,
+                    adjustment_reason=adj_reason or cal_row.adjustment_reason,
                     source_circular_ref=cal_row.source_circular_ref,
-                    verification_status=VerificationStatus(cal_row.verification_status),
+                    verification_status=cal_verif,
                 )
             )
 
-        # Load latest snapshot <= query_date per derivative instrument belonging to this underlying.
         deriv_rows = session.execute(
             select(DerivativesContractModel, InstrumentModel)
             .join(
@@ -477,7 +724,6 @@ class ContractDiscoveryService:
             )
         ).all()
 
-        # Map latest snapshot with as_of_date <= query_date per instrument_id.
         instr_ids = [d.instrument_id for d, _ in deriv_rows]
         latest_snap_by_id: dict[UUID, InstrumentSnapshotModel] = {}
         if instr_ids:
@@ -497,25 +743,19 @@ class ContractDiscoveryService:
                 if s.instrument_id not in latest_snap_by_id:
                     latest_snap_by_id[s.instrument_id] = s
 
-        # Build futures contracts and categorize series role relative to query_date.
         raw_futures: list[
-            tuple[DerivativesContractModel, InstrumentModel, InstrumentSnapshotModel | None]
+            tuple[DerivativesContractModel, InstrumentModel, InstrumentSnapshotModel]
         ] = []
         raw_options: list[
-            tuple[DerivativesContractModel, InstrumentModel, InstrumentSnapshotModel | None]
+            tuple[DerivativesContractModel, InstrumentModel, InstrumentSnapshotModel]
         ] = []
 
         for deriv, inst in deriv_rows:
             snap = latest_snap_by_id.get(deriv.instrument_id)
-            # Only discover contracts known to master as of query_date (listed <= query_date).
-            if snap is None and deriv.listing_date is not None and deriv.listing_date > query_date:
-                continue
-            if snap is None and not deriv_rows:
-                continue
-            # Require at least one immutable snapshot <= query_date.
             if snap is None:
                 continue
-
+            if deriv.listing_date is not None and deriv.listing_date > query_date:
+                continue
             if deriv.contract_type == ContractType.FUT.value:
                 raw_futures.append((deriv, inst, snap))
             else:
@@ -539,9 +779,18 @@ class ContractDiscoveryService:
                     if rank == 0
                     else (FuturesSeriesRole.NEXT if rank == 1 else FuturesSeriesRole.FAR)
                 )
-            lot = snap.lot_size if snap is not None else int(inst.contract_multiplier)
-            tick = snap.tick_size if snap is not None else inst.tick_size
-            is_synth = bool(snap and snap.metadata_json.get("is_synthetic", False))
+            resolved_lot_rev = self.resolve_contract_lot_size(
+                session,
+                venue=inst.venue,
+                base_symbol=inst.base_symbol,
+                as_of_date=query_date,
+                expiry_cycle=deriv.expiry_cycle,
+                expiry_date=deriv.expiry_date,
+                master_snapshot=snap,
+            )
+            lot = resolved_lot_rev.lot_size if resolved_lot_rev is not None else snap.lot_size
+            tick = snap.tick_size
+            is_synth = bool(snap.metadata_json.get("is_synthetic", False))
             spec_fut = FuturesContractSpec(
                 instrument_id=inst.instrument_id,
                 underlying_id=deriv.underlying_id,
@@ -557,14 +806,12 @@ class ContractDiscoveryService:
                 exercise_style=deriv.exercise_style,
                 listing_date=deriv.listing_date,
                 is_expired=is_exp,
-                as_of_date=snap.as_of_date if snap else None,
-                provider_id=snap.provider_id if snap else None,
-                provider_token=snap.provider_token if snap else None,
+                as_of_date=snap.as_of_date,
+                provider_id=snap.provider_id,
+                provider_token=snap.provider_token,
                 lot_size=lot,
                 tick_size=tick,
-                source_reference=(
-                    deriv.source_reference or (snap.source_reference if snap else None)
-                ),
+                source_reference=deriv.source_reference or snap.source_reference,
                 verification_status=VerificationStatus(deriv.verification_status),
                 is_synthetic=is_synth,
                 series_role=role,
@@ -578,7 +825,6 @@ class ContractDiscoveryService:
                 f"for {normalized_symbol}."
             )
 
-        # Determine available option expiries from master as of query_date.
         all_option_expiries = sorted({d.expiry_date for d, _, _ in raw_options})
         filtered_expiries = [
             e for e in all_option_expiries if include_expired or e >= query_date
@@ -601,7 +847,6 @@ class ContractDiscoveryService:
                 f"for {normalized_symbol}."
             )
 
-        # Filter options strictly to selected_expiry & resolve ATM +/- N against master strikes.
         expiry_options = (
             [item for item in raw_options if item[0].expiry_date == selected_expiry]
             if selected_expiry is not None
@@ -625,7 +870,6 @@ class ContractDiscoveryService:
         atm_strike: Decimal | None = None
         selected_strikes: list[Decimal] = []
         if available_strikes and ref_price is not None:
-            # Nearest actual strike in master; deterministic tie-breaker uses smaller strike first.
             atm_strike = min(
                 available_strikes,
                 key=lambda s: (abs(s - ref_price), s),
@@ -655,7 +899,6 @@ class ContractDiscoveryService:
             else None
         )
         if matched_fut_sym is None and selected_expiry is not None and active_future_expiries:
-            # Link weekly expiry to nearest futures expiry >= option expiry.
             nearest_futs = [fe for fe in active_future_expiries if fe >= selected_expiry]
             if nearest_futs:
                 matched_fut_sym = futures_symbol_by_expiry.get(nearest_futs[0])
@@ -663,9 +906,18 @@ class ContractDiscoveryService:
         for deriv, inst, snap in expiry_options:
             if deriv.strike_price is None or deriv.strike_price not in selected_strike_set:
                 continue
-            lot = snap.lot_size if snap is not None else int(inst.contract_multiplier)
-            tick = snap.tick_size if snap is not None else inst.tick_size
-            is_synth = bool(snap and snap.metadata_json.get("is_synthetic", False))
+            resolved_lot_rev = self.resolve_contract_lot_size(
+                session,
+                venue=inst.venue,
+                base_symbol=inst.base_symbol,
+                as_of_date=query_date,
+                expiry_cycle=deriv.expiry_cycle,
+                expiry_date=deriv.expiry_date,
+                master_snapshot=snap,
+            )
+            lot = resolved_lot_rev.lot_size if resolved_lot_rev is not None else snap.lot_size
+            tick = snap.tick_size
+            is_synth = bool(snap.metadata_json.get("is_synthetic", False))
             opt = OptionsContractSpec(
                 instrument_id=inst.instrument_id,
                 underlying_id=deriv.underlying_id,
@@ -681,14 +933,12 @@ class ContractDiscoveryService:
                 exercise_style=deriv.exercise_style,
                 listing_date=deriv.listing_date,
                 is_expired=deriv.expiry_date < query_date,
-                as_of_date=snap.as_of_date if snap else None,
-                provider_id=snap.provider_id if snap else None,
-                provider_token=snap.provider_token if snap else None,
+                as_of_date=snap.as_of_date,
+                provider_id=snap.provider_id,
+                provider_token=snap.provider_token,
                 lot_size=lot,
                 tick_size=tick,
-                source_reference=(
-                    deriv.source_reference or (snap.source_reference if snap else None)
-                ),
+                source_reference=deriv.source_reference or snap.source_reference,
                 verification_status=VerificationStatus(deriv.verification_status),
                 is_synthetic=is_synth,
                 matched_futures_symbol=matched_fut_sym,
@@ -698,7 +948,6 @@ class ContractDiscoveryService:
             else:
                 pe_contracts.append(opt)
 
-        # Build linkage list for selected strikes (backed by futures_options_links where persisted).
         linkages: list[FuturesOptionsLinkage] = []
         if selected_expiry is not None and selected_strikes:
             link_rows = {
@@ -759,6 +1008,7 @@ class ContractDiscoveryService:
             underlying=underlying,
             active_spec_rule=active_spec,
             active_lot_size=active_lot,
+            monthly_fut_tick_determination=monthly_fut_tick,
             active_tick_rules=active_tick_rules,
             active_strike_schemes=active_strike_schemes,
             lot_size_history=lot_history,

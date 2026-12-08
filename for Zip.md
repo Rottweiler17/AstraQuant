@@ -170,6 +170,7 @@ try {
         "backend/app/db/migrations/versions/20261208_0004_sprint2_stream_and_optchain_caps.py",
         "backend/app/db/migrations/versions/20261208_0005_sprint2_batch_publication_state.py",
         "backend/app/db/migrations/versions/20261208_0006_sprint3a_contract_master_foundation.py",
+        "backend/app/db/migrations/versions/20261208_0007_sprint3a_review_corrections.py",
         "frontend/package.json",
         "frontend/src/components/ContractCoveragePanel.tsx",
         "docs/MASTER_ARCHITECTURE.md",

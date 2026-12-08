@@ -2,7 +2,7 @@
 
 import hashlib
 import json
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
@@ -20,6 +20,7 @@ from backend.app.db.models import (
     InstrumentModel,
     InstrumentSnapshotModel,
     LotSizeHistoryModel,
+    MonthlyIndexTickDeterminationModel,
     StrikeSchemeModel,
     TickSizeHistoryModel,
 )
@@ -35,7 +36,8 @@ from backend.app.domain.enums import (
 )
 from backend.app.domain.instruments import InstrumentId
 
-_NNF_EPOCH = date(1980, 1, 1)
+_NNF_EPOCH_UTC = datetime(1980, 1, 1, 0, 0, 0, tzinfo=UTC)
+_SUPPORTED_NEATFO_INSTRUMENTS = frozenset({"FUTIDX", "OPTIDX", "FUTSTK", "OPTSTK", "FUTIVX"})
 
 
 def deterministic_instrument_uuid(canonical_symbol: str) -> UUID:
@@ -89,8 +91,68 @@ def _ensure_underlying_index(session: Session, venue: str, segment: str, base_sy
     return inst_id
 
 
+def determine_futidx_tick_for_level(underlying_close_level: Decimal) -> Decimal:
+    """Compute NSE/FAOP/67135 tiered FUTIDX tick size from prior month-end close level."""
+    if underlying_close_level <= Decimal("15000"):
+        return Decimal("0.05")
+    if underlying_close_level <= Decimal("30000"):
+        return Decimal("0.10")
+    return Decimal("0.20")
+
+
+def record_monthly_tick_determination(
+    session: Session,
+    *,
+    venue: str = "NSE",
+    base_symbol: str,
+    applicable_year: int,
+    applicable_month: int,
+    observation_date: date,
+    underlying_close_level: Decimal,
+    observation_source: str,
+    verification_status: VerificationStatus = VerificationStatus.VERIFIED,
+    source_circular_ref: str = "NSE/FAOP/67135",
+    notes: str = "",
+) -> MonthlyIndexTickDeterminationModel:
+    """Persist an audited prior-month-end close observation governing next month's FUTIDX tick."""
+    month_start = date(applicable_year, applicable_month, 1)
+    if observation_date >= month_start:
+        raise ValueError(
+            f"NSE/FAOP/67135 requires observation_date ({observation_date}) strictly prior to "
+            f"applicable month start ({month_start})"
+        )
+    tick_size = determine_futidx_tick_for_level(underlying_close_level)
+    existing = session.execute(
+        select(MonthlyIndexTickDeterminationModel).where(
+            MonthlyIndexTickDeterminationModel.venue == venue.upper(),
+            MonthlyIndexTickDeterminationModel.base_symbol == base_symbol.upper(),
+            MonthlyIndexTickDeterminationModel.applicable_year == applicable_year,
+            MonthlyIndexTickDeterminationModel.applicable_month == applicable_month,
+        )
+    ).scalar_one_or_none()
+    if existing is not None:
+        return existing
+
+    row = MonthlyIndexTickDeterminationModel(
+        venue=venue.upper(),
+        base_symbol=base_symbol.upper(),
+        applicable_year=applicable_year,
+        applicable_month=applicable_month,
+        observation_date=observation_date,
+        underlying_close_level=underlying_close_level,
+        determined_tick_size=tick_size,
+        source_circular_ref=source_circular_ref,
+        observation_source=observation_source,
+        verification_status=verification_status.value,
+        notes=notes,
+    )
+    session.add(row)
+    session.commit()
+    return row
+
+
 def seed_nse_reference_rules(session: Session) -> dict[str, int]:
-    """Idempotently seed official verified NSE circular rules & unverified historical gaps."""
+    """Idempotently seed official NSE rules and explicit UNVERIFIED historical gaps."""
     inserted = 0
 
     for placeholder in (
@@ -108,35 +170,126 @@ def seed_nse_reference_rules(session: Session) -> dict[str, int]:
     for sym in ("NIFTY", "BANKNIFTY"):
         _ensure_underlying_index(session, "NSE", "CM", sym)
 
+    # Contract-specific & expiry-cycle-specific lot transitions (NSE/FAOP/64625, 67372, 70616)
     lot_rows: list[dict[str, object]] = [
+        # NIFTY pre-70616 general window
         {
             "venue": "NSE",
             "base_symbol": "NIFTY",
+            "expiry_cycle": "ALL",
             "effective_from": date(2024, 11, 20),
-            "effective_to": date(2025, 12, 30),
+            "effective_to": date(2025, 10, 28),
+            "contract_expiry_from": None,
+            "contract_expiry_to": None,
             "lot_size": 75,
             "source_circular_ref": "NSE/FAOP/64625",
             "verification_status": VerificationStatus.VERIFIED.value,
-            "notes": "Revised 25 -> 75 per NSE/FAOP/64625 (SEBI/HO/MRD/TPD/P/CIR/2024/132).",
+            "notes": "Revised 25 -> 75 effective 2024-11-20 prior to NSE/FAOP/70616.",
+        },
+        # NIFTY NSE/FAOP/70616 transition (effective 2025-10-28 EOD -> trading from 2025-10-29)
+        {
+            "venue": "NSE",
+            "base_symbol": "NIFTY",
+            "expiry_cycle": "WEEKLY",
+            "effective_from": date(2025, 10, 29),
+            "effective_to": date(2025, 12, 30),
+            "contract_expiry_from": date(2025, 10, 29),
+            "contract_expiry_to": date(2025, 12, 30),
+            "lot_size": 75,
+            "source_circular_ref": "NSE/FAOP/70616",
+            "verification_status": VerificationStatus.VERIFIED.value,
+            "notes": "Existing weekly NIFTY contracts expiring <= 2025-12-30 retain 75.",
         },
         {
             "venue": "NSE",
             "base_symbol": "NIFTY",
+            "expiry_cycle": "MONTHLY",
+            "effective_from": date(2025, 10, 29),
+            "effective_to": date(2025, 12, 30),
+            "contract_expiry_from": date(2025, 10, 29),
+            "contract_expiry_to": date(2025, 12, 30),
+            "lot_size": 75,
+            "source_circular_ref": "NSE/FAOP/70616",
+            "verification_status": VerificationStatus.VERIFIED.value,
+            "notes": "Existing monthly NIFTY contracts expiring <= 2025-12-30 retain 75.",
+        },
+        {
+            "venue": "NSE",
+            "base_symbol": "NIFTY",
+            "expiry_cycle": "WEEKLY",
+            "effective_from": date(2025, 10, 29),
+            "effective_to": None,
+            "contract_expiry_from": date(2025, 12, 31),
+            "contract_expiry_to": None,
+            "lot_size": 65,
+            "source_circular_ref": "NSE/FAOP/70616",
+            "verification_status": VerificationStatus.VERIFIED.value,
+            "notes": "New Jan-2026+ weekly NIFTY contracts carry revised 65 from 2025-10-28 EOD.",
+        },
+        {
+            "venue": "NSE",
+            "base_symbol": "NIFTY",
+            "expiry_cycle": "MONTHLY",
+            "effective_from": date(2025, 10, 29),
+            "effective_to": None,
+            "contract_expiry_from": date(2025, 12, 31),
+            "contract_expiry_to": None,
+            "lot_size": 65,
+            "source_circular_ref": "NSE/FAOP/70616",
+            "verification_status": VerificationStatus.VERIFIED.value,
+            "notes": "New Jan-2026+ monthly NIFTY contracts carry revised 65 from 2025-10-28 EOD.",
+        },
+        {
+            "venue": "NSE",
+            "base_symbol": "NIFTY",
+            "expiry_cycle": "QUARTERLY",
+            "effective_from": date(2025, 10, 29),
+            "effective_to": date(2025, 12, 30),
+            "contract_expiry_from": None,
+            "contract_expiry_to": None,
+            "lot_size": 75,
+            "source_circular_ref": "NSE/FAOP/70616",
+            "verification_status": VerificationStatus.VERIFIED.value,
+            "notes": "Existing quarterly NIFTY contracts retain 75 until 2025-12-30 EOD rollover.",
+        },
+        {
+            "venue": "NSE",
+            "base_symbol": "NIFTY",
+            "expiry_cycle": "HALF_YEARLY",
+            "effective_from": date(2025, 10, 29),
+            "effective_to": date(2025, 12, 30),
+            "contract_expiry_from": None,
+            "contract_expiry_to": None,
+            "lot_size": 75,
+            "source_circular_ref": "NSE/FAOP/70616",
+            "verification_status": VerificationStatus.VERIFIED.value,
+            "notes": "Existing half-yearly NIFTY contracts retain 75 until 2025-12-30 EOD.",
+        },
+        {
+            "venue": "NSE",
+            "base_symbol": "NIFTY",
+            "expiry_cycle": "ALL",
             "effective_from": date(2025, 12, 31),
             "effective_to": None,
+            "contract_expiry_from": date(2025, 12, 31),
+            "contract_expiry_to": None,
             "lot_size": 65,
             "source_circular_ref": "NSE/FAOP/70616",
             "verification_status": VerificationStatus.VERIFIED.value,
             "notes": (
-                "Revised 75 -> 65 per NSE/FAOP/70616 (effective 2025-10-28 EOD for new series; "
-                "all remaining quarterly/long series transition after 2025-12-30 EOD)."
+                "All remaining quarterly/half-yearly NIFTY series rolled to 65 at "
+                "2025-12-30 EOD."
             ),
         },
+        # BANKNIFTY pre-70616 windows
         {
             "venue": "NSE",
             "base_symbol": "BANKNIFTY",
+            "expiry_cycle": "ALL",
             "effective_from": date(2024, 11, 20),
             "effective_to": date(2025, 4, 24),
+            "contract_expiry_from": None,
+            "contract_expiry_to": None,
             "lot_size": 30,
             "source_circular_ref": "NSE/FAOP/64625",
             "verification_status": VerificationStatus.VERIFIED.value,
@@ -145,38 +298,125 @@ def seed_nse_reference_rules(session: Session) -> dict[str, int]:
         {
             "venue": "NSE",
             "base_symbol": "BANKNIFTY",
+            "expiry_cycle": "ALL",
             "effective_from": date(2025, 4, 25),
-            "effective_to": date(2025, 12, 30),
+            "effective_to": date(2025, 10, 28),
+            "contract_expiry_from": None,
+            "contract_expiry_to": None,
             "lot_size": 35,
             "source_circular_ref": "NSE/FAOP/67372",
             "verification_status": VerificationStatus.VERIFIED.value,
             "notes": "Periodic review revised 30 -> 35 per NSE/FAOP/67372 (effective 2025-04-25).",
         },
+        # BANKNIFTY NSE/FAOP/70616 transition (effective 2025-10-28 EOD -> trading from 2025-10-29)
         {
             "venue": "NSE",
             "base_symbol": "BANKNIFTY",
+            "expiry_cycle": "MONTHLY",
+            "effective_from": date(2025, 10, 29),
+            "effective_to": date(2025, 12, 30),
+            "contract_expiry_from": date(2025, 10, 29),
+            "contract_expiry_to": date(2025, 12, 30),
+            "lot_size": 35,
+            "source_circular_ref": "NSE/FAOP/70616",
+            "verification_status": VerificationStatus.VERIFIED.value,
+            "notes": "Existing monthly BANKNIFTY contracts expiring <= 2025-12-30 retain 35.",
+        },
+        {
+            "venue": "NSE",
+            "base_symbol": "BANKNIFTY",
+            "expiry_cycle": "MONTHLY",
+            "effective_from": date(2025, 10, 29),
+            "effective_to": None,
+            "contract_expiry_from": date(2025, 12, 31),
+            "contract_expiry_to": None,
+            "lot_size": 30,
+            "source_circular_ref": "NSE/FAOP/70616",
+            "verification_status": VerificationStatus.VERIFIED.value,
+            "notes": "New Jan-2026+ monthly BANKNIFTY contracts carry 30 from 2025-10-28 EOD.",
+        },
+        {
+            "venue": "NSE",
+            "base_symbol": "BANKNIFTY",
+            "expiry_cycle": "QUARTERLY",
+            "effective_from": date(2025, 10, 29),
+            "effective_to": date(2025, 12, 30),
+            "contract_expiry_from": None,
+            "contract_expiry_to": None,
+            "lot_size": 35,
+            "source_circular_ref": "NSE/FAOP/70616",
+            "verification_status": VerificationStatus.VERIFIED.value,
+            "notes": "Existing quarterly BANKNIFTY series retain 35 until 2025-12-30 EOD.",
+        },
+        {
+            "venue": "NSE",
+            "base_symbol": "BANKNIFTY",
+            "expiry_cycle": "HALF_YEARLY",
+            "effective_from": date(2025, 10, 29),
+            "effective_to": date(2025, 12, 30),
+            "contract_expiry_from": None,
+            "contract_expiry_to": None,
+            "lot_size": 35,
+            "source_circular_ref": "NSE/FAOP/70616",
+            "verification_status": VerificationStatus.VERIFIED.value,
+            "notes": "Existing half-yearly BANKNIFTY series retain 35 until 2025-12-30 EOD.",
+        },
+        {
+            "venue": "NSE",
+            "base_symbol": "BANKNIFTY",
+            "expiry_cycle": "ALL",
             "effective_from": date(2025, 12, 31),
             "effective_to": None,
+            "contract_expiry_from": date(2025, 12, 31),
+            "contract_expiry_to": None,
             "lot_size": 30,
             "source_circular_ref": "NSE/FAOP/70616",
             "verification_status": VerificationStatus.VERIFIED.value,
             "notes": (
-                "Revised 35 -> 30 per NSE/FAOP/70616 (effective 2025-10-28 EOD for new series; "
-                "all series transitioned after 2025-12-30 EOD)."
+                "All remaining quarterly/half-yearly BANKNIFTY rolled to 30 at 2025-12-30 EOD."
             ),
         },
     ]
+
     for item in lot_rows:
         existing_lot = session.execute(
             select(LotSizeHistoryModel).where(
                 LotSizeHistoryModel.venue == item["venue"],
                 LotSizeHistoryModel.base_symbol == item["base_symbol"],
+                LotSizeHistoryModel.expiry_cycle == item["expiry_cycle"],
                 LotSizeHistoryModel.effective_from == item["effective_from"],
+                LotSizeHistoryModel.contract_expiry_from == item["contract_expiry_from"],
             )
         ).scalar_one_or_none()
         if existing_lot is None:
-            session.add(LotSizeHistoryModel(**item))
-            inserted += 1
+            # Handle upgrading any prior unsplit Sprint 3A row cleanly before inserting
+            prior_unsplit = session.execute(
+                select(LotSizeHistoryModel).where(
+                    LotSizeHistoryModel.venue == item["venue"],
+                    LotSizeHistoryModel.base_symbol == item["base_symbol"],
+                    LotSizeHistoryModel.expiry_cycle == item["expiry_cycle"],
+                    LotSizeHistoryModel.effective_from == item["effective_from"],
+                    LotSizeHistoryModel.contract_expiry_from.is_(None),
+                )
+            ).scalar_one_or_none()
+            if prior_unsplit is not None and item["contract_expiry_from"] is not None:
+                prior_unsplit.effective_to = item["effective_to"]  # type: ignore[assignment]
+                prior_unsplit.contract_expiry_from = item["contract_expiry_from"]  # type: ignore[assignment]
+                prior_unsplit.contract_expiry_to = item["contract_expiry_to"]  # type: ignore[assignment]
+                prior_unsplit.lot_size = int(item["lot_size"])  # type: ignore[call-overload]
+                prior_unsplit.source_circular_ref = str(item["source_circular_ref"])
+                prior_unsplit.verification_status = str(item["verification_status"])
+                prior_unsplit.notes = str(item["notes"])
+            else:
+                session.add(LotSizeHistoryModel(**item))
+                inserted += 1
+        else:
+            existing_lot.effective_to = item["effective_to"]  # type: ignore[assignment]
+            existing_lot.contract_expiry_to = item["contract_expiry_to"]  # type: ignore[assignment]
+            existing_lot.lot_size = int(item["lot_size"])  # type: ignore[call-overload]
+            existing_lot.source_circular_ref = str(item["source_circular_ref"])
+            existing_lot.verification_status = str(item["verification_status"])
+            existing_lot.notes = str(item["notes"])
 
     spec_rows: list[dict[str, object]] = [
         {
@@ -192,9 +432,7 @@ def seed_nse_reference_rules(session: Session) -> dict[str, int]:
             "exercise_style": "EUROPEAN",
             "source_circular_ref": "NSE/FAOP/64625 + SEBI/HO/MRD/TPD/P/CIR/2024/132",
             "verification_status": VerificationStatus.VERIFIED.value,
-            "notes": (
-                "Benchmark weekly & monthly index contracts on Thursday prior to Sept 2025."
-            ),
+            "notes": "Benchmark weekly & monthly index contracts on Thursday prior to Sept 2025.",
         },
         {
             "venue": "NSE",
@@ -269,7 +507,7 @@ def seed_nse_reference_rules(session: Session) -> dict[str, int]:
                     "tick_size": Decimal("0.05"),
                     "source_circular_ref": "REF-GAP-003 (UNVERIFIED_PRE_2025_CIRCULAR)",
                     "verification_status": VerificationStatus.UNVERIFIED.value,
-                    "notes": "Pre-2025-04-15 circular number pending direct verification.",
+                    "notes": "Pre-2025-04-15 circular number unverified.",
                 },
                 {
                     "venue": "NSE",
@@ -282,7 +520,7 @@ def seed_nse_reference_rules(session: Session) -> dict[str, int]:
                     "tick_size": Decimal("0.05"),
                     "source_circular_ref": "NSE/FAOP/67135",
                     "verification_status": VerificationStatus.VERIFIED.value,
-                    "notes": "FUTIDX Tier 1 (underlying month-end close <= 15,000).",
+                    "notes": "FUTIDX Tier 1 (prior month-end close <= 15,000).",
                 },
                 {
                     "venue": "NSE",
@@ -295,7 +533,7 @@ def seed_nse_reference_rules(session: Session) -> dict[str, int]:
                     "tick_size": Decimal("0.10"),
                     "source_circular_ref": "NSE/FAOP/67135",
                     "verification_status": VerificationStatus.VERIFIED.value,
-                    "notes": "FUTIDX Tier 2 (> 15,000 to 30,000).",
+                    "notes": "FUTIDX Tier 2 (prior month-end close > 15,000 to 30,000).",
                 },
                 {
                     "venue": "NSE",
@@ -308,7 +546,7 @@ def seed_nse_reference_rules(session: Session) -> dict[str, int]:
                     "tick_size": Decimal("0.20"),
                     "source_circular_ref": "NSE/FAOP/67135",
                     "verification_status": VerificationStatus.VERIFIED.value,
-                    "notes": "FUTIDX Tier 3 (> 30,000).",
+                    "notes": "FUTIDX Tier 3 (prior month-end close > 30,000).",
                 },
                 {
                     "venue": "NSE",
@@ -339,37 +577,8 @@ def seed_nse_reference_rules(session: Session) -> dict[str, int]:
             session.add(TickSizeHistoryModel(**item))
             inserted += 1
 
+    # Strike Schemes: mark rows without primary historical circular effective dates UNVERIFIED
     scheme_rows: list[dict[str, object]] = [
-        {
-            "venue": "NSE",
-            "base_symbol": "NIFTY",
-            "expiry_cycle": ExpiryCycle.WEEKLY.value,
-            "effective_from": date(2024, 11, 20),
-            "effective_to": None,
-            "strike_interval": Decimal("50"),
-            "itm_count": 35,
-            "atm_count": 1,
-            "otm_count": 35,
-            "milestone_interval": None,
-            "source_circular_ref": "NSE Index Derivatives Spec (REF-EXCH-001G)",
-            "verification_status": VerificationStatus.VERIFIED.value,
-            "notes": "NIFTY short-term weekly 50-point interval (35-1-35).",
-        },
-        {
-            "venue": "NSE",
-            "base_symbol": "NIFTY",
-            "expiry_cycle": ExpiryCycle.MONTHLY.value,
-            "effective_from": date(2024, 11, 20),
-            "effective_to": None,
-            "strike_interval": Decimal("50"),
-            "itm_count": 35,
-            "atm_count": 1,
-            "otm_count": 35,
-            "milestone_interval": None,
-            "source_circular_ref": "NSE Index Derivatives Spec (REF-EXCH-001G)",
-            "verification_status": VerificationStatus.VERIFIED.value,
-            "notes": "NIFTY monthly 50-point interval (35-1-35).",
-        },
         {
             "venue": "NSE",
             "base_symbol": "BANKNIFTY",
@@ -387,6 +596,46 @@ def seed_nse_reference_rules(session: Session) -> dict[str, int]:
         },
         {
             "venue": "NSE",
+            "base_symbol": "NIFTY",
+            "expiry_cycle": ExpiryCycle.WEEKLY.value,
+            "effective_from": date(2024, 11, 20),
+            "effective_to": None,
+            "strike_interval": Decimal("50"),
+            "itm_count": 35,
+            "atm_count": 1,
+            "otm_count": 35,
+            "milestone_interval": None,
+            "source_circular_ref": (
+                "REF-GAP-003 (Current NSE Spec Observed; Effective Circular Unverified)"
+            ),
+            "verification_status": VerificationStatus.UNVERIFIED.value,
+            "notes": (
+                "Current NSE contract spec shows 50 interval (35-1-35); exact historical "
+                "effective circular number not verified (REF-GAP-003)."
+            ),
+        },
+        {
+            "venue": "NSE",
+            "base_symbol": "NIFTY",
+            "expiry_cycle": ExpiryCycle.MONTHLY.value,
+            "effective_from": date(2024, 11, 20),
+            "effective_to": None,
+            "strike_interval": Decimal("50"),
+            "itm_count": 35,
+            "atm_count": 1,
+            "otm_count": 35,
+            "milestone_interval": None,
+            "source_circular_ref": (
+                "REF-GAP-003 (Current NSE Spec Observed; Effective Circular Unverified)"
+            ),
+            "verification_status": VerificationStatus.UNVERIFIED.value,
+            "notes": (
+                "Current NSE contract spec shows 50 interval (35-1-35); exact historical "
+                "effective circular number not verified (REF-GAP-003)."
+            ),
+        },
+        {
+            "venue": "NSE",
             "base_symbol": "BANKNIFTY",
             "expiry_cycle": ExpiryCycle.MONTHLY.value,
             "effective_from": date(2024, 11, 14),
@@ -396,9 +645,12 @@ def seed_nse_reference_rules(session: Session) -> dict[str, int]:
             "atm_count": 1,
             "otm_count": 50,
             "milestone_interval": Decimal("500"),
-            "source_circular_ref": "NSE Index Derivatives Spec (REF-EXCH-001G)",
-            "verification_status": VerificationStatus.VERIFIED.value,
-            "notes": "BANKNIFTY monthly 100-point interval (50-1-50) + 500 milestones (15-1-15).",
+            "source_circular_ref": "REF-GAP-003 (Current NSE Spec Observed; Transition Unverified)",
+            "verification_status": VerificationStatus.UNVERIFIED.value,
+            "notes": (
+                "Current NSE contract spec shows 100 interval (50-1-50) + 500 milestones; exact "
+                "circular superseding NSE/FAOP/55756 (12-1-12) is unverified (REF-GAP-003)."
+            ),
         },
         {
             "venue": "NSE",
@@ -411,9 +663,12 @@ def seed_nse_reference_rules(session: Session) -> dict[str, int]:
             "atm_count": 1,
             "otm_count": 5,
             "milestone_interval": None,
-            "source_circular_ref": "NSE Index Derivatives Spec (REF-EXCH-001G)",
-            "verification_status": VerificationStatus.VERIFIED.value,
-            "notes": "BANKNIFTY quarterly 1000-point interval (5-1-5).",
+            "source_circular_ref": "REF-GAP-003 (Current NSE Spec Observed; Transition Unverified)",
+            "verification_status": VerificationStatus.UNVERIFIED.value,
+            "notes": (
+                "Current NSE contract spec shows 1000 quarterly interval (5-1-5); exact "
+                "historical effective circular number not verified (REF-GAP-003)."
+            ),
         },
     ]
     for item in scheme_rows:
@@ -428,18 +683,23 @@ def seed_nse_reference_rules(session: Session) -> dict[str, int]:
         if existing_scheme is None:
             session.add(StrikeSchemeModel(**item))
             inserted += 1
+        else:
+            existing_scheme.verification_status = str(item["verification_status"])
+            existing_scheme.source_circular_ref = str(item["source_circular_ref"])
+            existing_scheme.notes = str(item["notes"])
 
     session.commit()
     return {"rules_inserted": inserted}
 
 
-def _parse_neatfo_expiry(raw_expiry: str) -> date:
+def _parse_nnf_expiry_seconds(raw_expiry: str) -> date:
     cleaned = raw_expiry.strip()
-    if cleaned.isdigit():
-        return (
-            datetime(1980, 1, 1, tzinfo=UTC) + timedelta(seconds=int(cleaned))
-        ).date()
-    return date.fromisoformat(cleaned)
+    if not cleaned.isdigit():
+        raise ValueError(
+            f"Official NEATFO ExpiryDate must be integer seconds from 1980-01-01, "
+            f"got '{raw_expiry}'"
+        )
+    return (_NNF_EPOCH_UTC + timedelta(seconds=int(cleaned))).date()
 
 
 def parse_neatfo_contract_txt(
@@ -447,73 +707,177 @@ def parse_neatfo_contract_txt(
     *,
     as_of_date: date,
     provider_id: str,
+    trailing_field_map: Mapping[str, int] | None = None,
+    trailing_schema_verified: bool = False,
+    expiry_cycle_by_date: Mapping[date, ExpiryCycle] | None = None,
+    default_expiry_cycle: ExpiryCycle = ExpiryCycle.MONTHLY,
     source_reference: str = "NEATFO contract.txt",
     strike_divisor: int = 100,
     is_synthetic: bool = False,
-) -> tuple[list[InstrumentMasterSnapshotRecord], int]:
-    """Parse NSE NEATFO pipe-delimited contract master text, filtering out NSETEST symbols."""
+) -> tuple[list[InstrumentMasterSnapshotRecord], int, VerificationStatus, str]:
+    """Parse NSE NEATFO pipe-delimited contract.txt honoring core field positions 0..9.
+
+    Verified core columns (NSE NEATFO spec):
+      0: Token (LONG)
+      1: AssetToken (LONG)
+      2: InstrumentName (FUTIDX/OPTIDX/FUTSTK/OPTSTK/FUTIVX)
+      3: Symbol (underlying; trailing NSETEST filtered)
+      4: Series (CHAR)
+      5: ExpiryDate (LONG seconds since 1980-01-01 00:00:00 UTC)
+      6: StrikePrice (LONG paise -> divide by 100)
+      7: OptionType (CE/PE or blank/XX for FUT)
+      8: Category (1 regular, 2 extended)
+      9: CALevel (SHORT)
+
+    Trailing fields (indices >= 10, including BoardLotQuantity/MinimumLotQuantity and TickSize)
+    vary by NNF VV.RR.SS version and are marked UNVERIFIED unless trailing_schema_verified=True.
+    """
+    lines = [ln.strip() for ln in raw_text.splitlines() if ln.strip()]
+    if not lines:
+        raise ValueError("Empty NEATFO contract master input")
+
+    header_parts = [p.strip() for p in lines[0].split("|")]
+    if header_parts[0].upper() != "NEATFO" or len(header_parts) < 2 or not header_parts[1]:
+        raise ValueError(
+            f"Invalid NEATFO header record: expected 'NEATFO|<VV.RR.SS>', got '{lines[0]}'"
+        )
+
+    if (
+        trailing_field_map is None
+        or "lot_size" not in trailing_field_map
+        or "tick_size" not in trailing_field_map
+    ):
+        raise ValueError(
+            "Explicit trailing_field_map with 'lot_size' and 'tick_size' column indices (>= 10) "
+            "is required because NNF protocol field offsets >= 10 vary across versions"
+        )
+
+    lot_idx = trailing_field_map["lot_size"]
+    tick_idx = trailing_field_map["tick_size"]
+    if lot_idx < 10 or tick_idx < 10:
+        raise ValueError("Trailing NEATFO field indices for lot_size/tick_size must be >= 10")
+
+    min_cols = max(10, lot_idx + 1, tick_idx + 1)
+    compatibility_status = (
+        VerificationStatus.VERIFIED
+        if (trailing_schema_verified and not is_synthetic)
+        else VerificationStatus.UNVERIFIED
+    )
+    trail_state = "verified" if trailing_schema_verified else "UNVERIFIED"
+    parser_note = (
+        f"Header NEATFO|{header_parts[1]} core cols 0..9 verified; trailing offsets "
+        f"lot={lot_idx}, tick={tick_idx} ({trail_state})"
+    )
+
     records: list[InstrumentMasterSnapshotRecord] = []
     filtered_test = 0
-    for idx, line in enumerate(raw_text.splitlines()):
-        stripped = line.strip()
-        if not stripped:
-            continue
-        fields = [part.strip() for part in stripped.split("|")]
-        if idx == 0 and fields[0].upper() == "NEATFO":
-            continue
-        if len(fields) < 9:
-            raise ValueError(
-                f"NEATFO contract line {idx + 1} expected >= 9 pipe fields, got {len(fields)}"
-            )
-        token, inst_type, symbol, raw_expiry, raw_strike, opt_type, raw_lot, raw_tick = fields[:8]
-        cycle_raw = fields[8].upper() if fields[8] else "MONTHLY"
+    cycle_lookup = expiry_cycle_by_date or {}
 
-        if symbol.upper().endswith("NSETEST"):
+    for line_no, stripped in enumerate(lines[1:], start=2):
+        fields = [part.strip() for part in stripped.split("|")]
+        if len(fields) < min_cols:
+            raise ValueError(
+                f"Malformed NEATFO line {line_no}: expected >= {min_cols} pipe fields, "
+                f"got {len(fields)}"
+            )
+
+        (
+            token,
+            asset_token,
+            inst_type,
+            symbol,
+            _series,
+            raw_expiry,
+            raw_strike,
+            raw_opt,
+            _cat,
+            _ca,
+        ) = fields[:10]
+        if not token.isdigit():
+            raise ValueError(f"Malformed NEATFO line {line_no}: non-numeric Token '{token}'")
+        if asset_token and not asset_token.lstrip("-").isdigit():
+            raise ValueError(
+                f"Malformed NEATFO line {line_no}: non-numeric AssetToken '{asset_token}'"
+            )
+
+        inst_upper = inst_type.upper()
+        if inst_upper not in _SUPPORTED_NEATFO_INSTRUMENTS:
+            raise ValueError(
+                f"Unknown NEATFO InstrumentName '{inst_type}' on line {line_no}"
+            )
+
+        sym_upper = symbol.upper()
+        if not sym_upper:
+            raise ValueError(f"Malformed NEATFO line {line_no}: blank Symbol")
+        if sym_upper.endswith("NSETEST"):
             filtered_test += 1
             continue
 
-        inst_type_upper = inst_type.upper()
-        if inst_type_upper not in ("FUTIDX", "OPTIDX"):
+        # Target index derivatives (FUTIDX, OPTIDX); skip equity/vix contracts cleanly.
+        if inst_upper not in ("FUTIDX", "OPTIDX"):
             continue
 
-        expiry_date = _parse_neatfo_expiry(raw_expiry)
-        expiry_cycle = ExpiryCycle(cycle_raw)
-        if inst_type_upper == "FUTIDX":
+        expiry_date = _parse_nnf_expiry_seconds(raw_expiry)
+        opt_upper = raw_opt.upper()
+
+        if inst_upper == "FUTIDX":
+            if opt_upper not in ("", "XX"):
+                raise ValueError(
+                    f"Malformed NEATFO line {line_no}: FUTIDX cannot have OptionType '{raw_opt}'"
+                )
+            if raw_strike not in ("0", "-1", ""):
+                raise ValueError(
+                    f"Malformed NEATFO line {line_no}: FUTIDX expected strike 0/-1, "
+                    f"got '{raw_strike}'"
+                )
             contract_type = ContractType.FUT
             strike_price: Decimal | None = None
         else:
-            contract_type = ContractType(opt_type.upper())
-            strike_price = (
-                Decimal(raw_strike) / Decimal(strike_divisor)
-                if "." not in raw_strike
-                else Decimal(raw_strike)
+            if opt_upper not in ("CE", "PE"):
+                raise ValueError(
+                    f"Malformed NEATFO line {line_no}: OPTIDX invalid OptionType '{raw_opt}'"
+                )
+            if not raw_strike.isdigit() or int(raw_strike) <= 0:
+                raise ValueError(
+                    f"Malformed NEATFO line {line_no}: OPTIDX invalid StrikePrice '{raw_strike}'"
+                )
+            contract_type = ContractType(opt_upper)
+            strike_price = Decimal(raw_strike) / Decimal(strike_divisor)
+
+        raw_lot = fields[lot_idx]
+        raw_tick = fields[tick_idx]
+        if not raw_lot.isdigit() or int(raw_lot) <= 0:
+            raise ValueError(
+                f"Malformed NEATFO line {line_no}: invalid lot_size '{raw_lot}' at col {lot_idx}"
             )
+        try:
+            tick_val = Decimal(raw_tick)
+        except Exception as exc:  # noqa: BLE001
+            raise ValueError(
+                f"Malformed NEATFO line {line_no}: invalid tick_size '{raw_tick}' at col {tick_idx}"
+            ) from exc
 
         records.append(
             InstrumentMasterSnapshotRecord(
                 venue="NSE",
                 segment="NFO",
-                base_symbol=symbol.upper(),
+                base_symbol=sym_upper,
                 contract_type=contract_type,
                 expiry_date=expiry_date,
-                expiry_cycle=expiry_cycle,
+                expiry_cycle=cycle_lookup.get(expiry_date, default_expiry_cycle),
                 strike_price=strike_price,
                 as_of_date=as_of_date,
                 provider_id=provider_id,
                 provider_token=token,
                 lot_size=int(raw_lot),
-                tick_size=Decimal(raw_tick),
+                tick_size=tick_val,
                 is_expired=expiry_date < as_of_date,
                 is_synthetic=is_synthetic,
-                source_reference=source_reference,
-                verification_status=(
-                    VerificationStatus.UNVERIFIED
-                    if is_synthetic
-                    else VerificationStatus.VERIFIED
-                ),
+                source_reference=f"{source_reference} ({parser_note})",
+                verification_status=compatibility_status,
             )
         )
-    return records, filtered_test
+    return records, filtered_test, compatibility_status, parser_note
 
 
 class ContractMasterIngestionService:
@@ -528,6 +892,9 @@ class ContractMasterIngestionService:
         as_of_date: date,
         provider_id: str,
         file_format: str = "NEATFO_TXT",
+        trailing_field_map: Mapping[str, int] | None = None,
+        trailing_schema_verified: bool = False,
+        expiry_cycle_by_date: Mapping[date, ExpiryCycle] | None = None,
         is_synthetic: bool = False,
     ) -> MasterIngestionSummary:
         """Load and ingest a contract master file after strict path-traversal validation."""
@@ -542,11 +909,16 @@ class ContractMasterIngestionService:
         text = raw_bytes.decode("utf-8")
 
         filtered_test = 0
+        parser_status = VerificationStatus.VERIFIED
+        parser_notes = "Structured JSON contract master"
         if file_format.upper() == "NEATFO_TXT":
-            records, filtered_test = parse_neatfo_contract_txt(
+            records, filtered_test, parser_status, parser_notes = parse_neatfo_contract_txt(
                 text,
                 as_of_date=as_of_date,
                 provider_id=provider_id,
+                trailing_field_map=trailing_field_map,
+                trailing_schema_verified=trailing_schema_verified,
+                expiry_cycle_by_date=expiry_cycle_by_date,
                 source_reference=resolved_file.name,
                 is_synthetic=is_synthetic,
             )
@@ -561,6 +933,8 @@ class ContractMasterIngestionService:
             records,
             source_sha256=sha256,
             records_filtered_test=filtered_test,
+            parser_compatibility_status=parser_status,
+            parser_notes=parser_notes,
         )
 
     def ingest_snapshot_records(
@@ -570,6 +944,8 @@ class ContractMasterIngestionService:
         *,
         source_sha256: str | None = None,
         records_filtered_test: int = 0,
+        parser_compatibility_status: VerificationStatus = VerificationStatus.VERIFIED,
+        parser_notes: str = "Typed Pydantic snapshot ingestion",
     ) -> MasterIngestionSummary:
         """Persist immutable contract-master snapshots and rebuild F&O linkages."""
         if not records:
@@ -586,7 +962,6 @@ class ContractMasterIngestionService:
         snapshots_inserted = 0
         snapshots_skipped_idempotent = 0
 
-        # Track futures and option IDs by (underlying_id, expiry_date, expiry_cycle) for linkage.
         futures_by_key: dict[tuple[UUID, date, str], UUID] = {}
         options_by_strike: dict[
             tuple[UUID, date, str, Decimal], dict[str, UUID | None]
@@ -704,7 +1079,6 @@ class ContractMasterIngestionService:
             elif rec.expiry_date < rec.as_of_date and not existing_deriv.is_expired:
                 existing_deriv.is_expired = True
 
-            # Record observed expiry in expiry_calendar if absent.
             existing_exp = session.execute(
                 select(ExpiryCalendarModel).where(
                     ExpiryCalendarModel.venue == rec.venue,
@@ -739,7 +1113,6 @@ class ContractMasterIngestionService:
                 bucket = options_by_strike.setdefault(strike_key, {"CE": None, "PE": None})
                 bucket[rec.contract_type.value] = inst_id
 
-        # Also pull existing futures contracts already in derivatives_contracts.
         for underlying_id, exp_date, exp_cycle, _strike_price in options_by_strike:
             if (underlying_id, exp_date, exp_cycle) not in futures_by_key:
                 existing_fut = session.execute(
@@ -756,7 +1129,6 @@ class ContractMasterIngestionService:
         for (underlying_id, exp_date, exp_cycle, strike_price), bucket in options_by_strike.items():
             fut_id = futures_by_key.get((underlying_id, exp_date, exp_cycle))
             if fut_id is None:
-                # Link weekly options to nearest futures expiry >= option expiry.
                 fut_id = session.execute(
                     select(DerivativesContractModel.instrument_id)
                     .where(
@@ -812,4 +1184,6 @@ class ContractMasterIngestionService:
             snapshots_inserted=snapshots_inserted,
             snapshots_skipped_idempotent=snapshots_skipped_idempotent,
             linkages_upserted=linkages_upserted,
+            parser_compatibility_status=parser_compatibility_status,
+            parser_notes=parser_notes,
         )

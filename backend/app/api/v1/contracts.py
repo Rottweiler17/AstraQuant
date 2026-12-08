@@ -18,6 +18,7 @@ from backend.app.domain.contracts import (
     ExpiryCalendarEntry,
     FuturesContractSpec,
     LotSizeRevision,
+    MonthlyTickDetermination,
     OptionChainScanResult,
     StrikeSchemeRule,
     TickSizeRule,
@@ -42,6 +43,7 @@ class ContractRulesSummaryView(BaseModel):
     underlying: UnderlyingIndexSpec
     active_spec_rule: ContractSpecificationRule | None
     active_lot_size: LotSizeRevision | None
+    monthly_fut_tick_determination: MonthlyTickDetermination | None
     active_tick_rules: list[TickSizeRule]
     active_strike_schemes: list[StrikeSchemeRule]
     lot_size_history: list[LotSizeRevision]
@@ -65,6 +67,7 @@ def discover_contracts(
     venue: Annotated[str, Query()] = "NSE",
     as_of_date: Annotated[date | None, Query()] = None,
     expiry_date: Annotated[date | None, Query()] = None,
+    expiry_cycle: Annotated[str | None, Query()] = None,
     strikes_above: Annotated[int, Query(ge=0, le=50)] = 2,
     strikes_below: Annotated[int, Query(ge=0, le=50)] = 2,
     reference_price: Annotated[Decimal | None, Query()] = None,
@@ -77,6 +80,7 @@ def discover_contracts(
         venue=venue,
         as_of_date=as_of_date,
         expiry_date=expiry_date,
+        expiry_cycle=expiry_cycle,
         strikes_above=strikes_above,
         strikes_below=strikes_below,
         reference_price=reference_price,
@@ -108,6 +112,8 @@ def get_contract_rules(
     base_symbol: Annotated[str, Query()] = "NIFTY",
     venue: Annotated[str, Query()] = "NSE",
     as_of_date: Annotated[date | None, Query()] = None,
+    expiry_date: Annotated[date | None, Query()] = None,
+    expiry_cycle: Annotated[str | None, Query()] = None,
 ) -> ContractRulesSummaryView:
     """Return effective-dated NSE specification, lot-size, tick, strike & expiry metadata."""
     res = _discovery.discover_contracts(
@@ -115,12 +121,15 @@ def get_contract_rules(
         base_symbol=base_symbol,
         venue=venue,
         as_of_date=as_of_date,
+        expiry_date=expiry_date,
+        expiry_cycle=expiry_cycle,
     )
     return ContractRulesSummaryView(
         as_of_date=res.as_of_date,
         underlying=res.underlying,
         active_spec_rule=res.active_spec_rule,
         active_lot_size=res.active_lot_size,
+        monthly_fut_tick_determination=res.monthly_fut_tick_determination,
         active_tick_rules=res.active_tick_rules,
         active_strike_schemes=res.active_strike_schemes,
         lot_size_history=res.lot_size_history,

@@ -6,36 +6,39 @@ This document maintains a structured, copy-paste-ready engineering status report
 
 ---
 
-## Latest Report — Sprint 3A: NSE Futures & Options Reference Verification & Contract Master Foundation
+## Latest Report — Sprint 3A: Architect Review Corrections Implemented & Verified
 
 ```markdown
-# AstraQuant — Sprint 3A Acceptance & Handoff Report
-Date: 2026-12-08 | Phase: Sprint 3A (Contract Master & Discovery Completed) | Status: STOPPED FOR PRINCIPAL ARCHITECT REVIEW BEFORE SPRINT 3B
+# AstraQuant — Sprint 3A Architect Review Correction Report
+Date: 2026-12-08 | Phase: Sprint 3A (Review Corrections 1–6 Completed) | Status: STOPPED FOR PRINCIPAL ARCHITECT SIGN-OFF BEFORE SPRINT 3B
 
-## 1. Summary of Deliverables
-1. **Official Reference Verification (`docs/REFERENCE_REGISTER.md`):**
-   - Verified SEBI circular `SEBI/HO/MRD/TPD/P/CIR/2024/132` (`2024-10-01`) and NSE F&O circulars: `NSE/FAOP/64625` (`NIFTY 75`, `BANKNIFTY 30`, effective `2024-11-20`), `NSE/FAOP/67372` (`BANKNIFTY 35`, effective `2025-04-25`), `NSE/FAOP/70616` (`NIFTY 65`, `BANKNIFTY 30`, effective `2025-10-28` EOD / `2025-12-31` full transition), `NSE/FAOP/64506` (`BANKNIFTY` weekly discontinuation), `NSE/FAOP/68589`/`68685`/`68747` (Tuesday expiry alignment effective `2025-09-01` with preceding-trading-day holiday rule), `NSE/FAOP/67135` (`FUTIDX` tiered tick slabs `0.05`/`0.10`/`0.20` and `OPTIDX` `0.05` effective `2025-04-15`), `NSE/FAOP/55756` (strike scheme), and `NEATFO` `contract.txt` (`NSETEST` filtering).
-   - Recorded pre-`2024-11-20` lot sizes, pre-`2025-09-01` `BANKNIFTY` expiry transitions, historical holidays, and intermediate tick/strike circulars explicitly as `UNVERIFIED` gaps (`REF-GAP-001`..`003`), while retaining RBI 91-day T-Bill (`REF-RATE-001`) and FBIL Overnight MIBOR (`REF-RATE-002`) strictly as pending Sprint 3B dependencies.
-2. **Domain Contracts & Database Migration (`20261208_0006`):**
-   - Added Sprint 3A domain models (`backend/app/domain/contracts.py`, `enums.py`) and Alembic migration `20261208_0006` adding provenance fields plus `tick_size_history`, `contract_specifications`, `expiry_calendar`, `strike_schemes`, and `futures_options_links`.
-3. **Contract Master Ingestion, Discovery & Option-Chain Scanner (`backend/app/services/`):**
-   - `contract_master.py`: `seed_nse_reference_rules`, path-traversal-guarded `ingest_master_file`, `NEATFO` parser filtering `NSETEST`, immutable historical `instrument_snapshots` persistence (`ImmutableBatchConflictError` on conflicting replay), and F&O linkages.
-   - `contract_discovery.py`: Point-in-time historical lot/tick/spec resolution, `CURRENT`/`NEXT`/`FAR`/`EXPIRED` futures roles, holiday expiry adjustment, strict master-only `ATM ± N` option strike filtering (`ce_contracts` / `pe_contracts`), and explicit `unavailable_reasons`.
-   - `option_chain_scanner.py`: Capability- & entitlement-gated `1m`/`5m`/sub-minute scanner returning timestamps, bid/ask/LTP, volume, OI, historical lot size, QA status, and source provenance with zero Greeks, IV, or signal computation.
-4. **Read-Only APIs & Next.js UI:**
-   - Mounted `/api/v1/contracts/underlyings`, `/discover`, `/futures`, `/rules`, and `/option-chain/scan` in `backend/app/api/v1/contracts.py`.
-   - Added `/contracts` (`ContractCoveragePanel.tsx`) and navigation link in `AppShell.tsx`.
+## 1. Architect Corrections Implemented (Strictly Within Sprint 3A)
+1. **Contract-Specific Lot-Size Transitions (`NSE/FAOP/70616` & Master Precedence):**
+   - Extended `lot_size_history` (Alembic `20261208_0007`) with `expiry_cycle`, `contract_expiry_from`, and `contract_expiry_to`, replacing single underlying-wide date lookup with `resolve_contract_lot_size()`.
+   - Precedence strictly preserves authoritative `VERIFIED` `instrument_snapshots.lot_size` (`lot_size_source="MASTER_SNAPSHOT"`), then resolves contract/cycle circular rules (correctly handling Dec 2025 simultaneous split lots: NIFTY Dec-23 weekly=`75`, Jan-06 weekly=`65`, Dec-30 monthly=`75`, Jan-27 monthly=`65`, BANKNIFTY Dec-30 monthly=`35`, Jan-27 monthly=`30`, and quarterly rollover at `2025-12-30` EOD), while returning `None`/`UNVERIFIED` without flattening ambiguous dates or extrapolating missing history.
+   - Updated `OptionChainScannerService` to resolve `historical_lot_size` and `lot_size_source` per contract identity, `expiry_cycle`, and `expiry_date`.
+2. **Fail-Closed Expiry Holiday Validation:**
+   - Reworked `_derive_holiday_adjusted_expiry()` to require explicit `exchange_sessions` records for both the scheduled date and any preceding trading session, skipping consecutive verified `HOLIDAY` rows and failing closed as `UNVERIFIED` / `UNAVAILABLE` whenever any required calendar date is missing (zero weekday heuristics).
+3. **Historical Strike Scheme Provenance:**
+   - Kept `NSE/FAOP/55756` (`BANKNIFTY` weekly `2023-03-24..2024-11-13`, `100` interval, `12-1-12`) `VERIFIED` and marked historical `strike_schemes` entries lacking verified superseding effective circular IDs (`NIFTY 35-1-35`, `BANKNIFTY 50-1-50` / quarterly `5-1-5`) explicitly `UNVERIFIED` with `unavailable_reasons` warnings; persisted contract-master strikes remain sole source of discovered strikes.
+4. **Monthly Futures Tick-Size Observations (`NSE/FAOP/67135`):**
+   - Added `monthly_index_tick_determinations` (Alembic `20261208_0007`), `record_monthly_tick_determination()` (enforcing `observation_date < month_start`), and `resolve_futures_tick_determination()`: prior month-end close slab determines `FUTIDX` tick size for the entire following month; missing observations fail closed instead of substituting current-day spot prices; `OPTIDX` `0.05` remains separate.
+5. **Official `NEATFO` Core Parser Validation & Compatibility Honesty:**
+   - Reworked `parse_neatfo_contract_txt()` to validate `NEATFO|VV.RR.SS` header and official columns `0..9` (`Token`, `AssetToken`, `InstrumentName`, `Symbol`, `Series`, `ExpiryDate` seconds from `1980-01-01 00:00:00 UTC`, `StrikePrice` paise `/100`, `OptionType` `CE`/`PE`/blank/`XX`, `Category`, `CALevel`), require explicit `trailing_field_map` (`>= 10`) for lot/tick offsets, reject malformed/unknown rows cleanly, filter `NSETEST`, and explicitly stamp parser compatibility **`UNVERIFIED`** (`MasterIngestionSummary.parser_compatibility_status`) because trailing NNF offsets `>= 10` could not be independently verified from primary NSE NNF PDFs.
 
-## 2. Verification & Observed Outputs
-- **Backend Automated Suite:** `uv run pytest -q` -> `59 passed, 1 warning in 13.36s` (`tests/test_sprint3a_contract_master.py`, `tests/test_sprint3a_discovery_and_scanner.py`, plus all Sprint 1/2 suites); `uv run ruff check .` -> `All checks passed!`; `uv run mypy backend` -> `Success: no issues found in 49 source files`.
-- **Frontend Automated Suite:** `npm run typecheck` (`tsc --noEmit`) -> Exit `0`; `npm run lint` -> Exit `0`; `npm test` (`vitest run`) -> `Test Files 1 passed (1)`, `Tests 7 passed (7)`; `npm run build` (`next build`) -> Exit `0`, `8/8` static pages including `/contracts`.
+## 2. Verification & Observed Outputs (Post Final Edits)
+- **Backend Automated Suite (`PYTHONDONTWRITEBYTECODE=1`):**
+  - `uv run pytest -q` -> `61 passed, 1 warning in 23.39s` (`tests/test_database_and_migrations.py`, `tests/test_sprint3a_contract_master.py`, `tests/test_sprint3a_discovery_and_scanner.py`, plus all Sprint 1 & 2 suites).
+  - `uv run ruff check .` -> `All checks passed!`
+  - `uv run mypy backend` -> `Success: no issues found in 50 source files`
+- **Frontend Automated Suite:**
+  - `npm run typecheck` (`tsc --noEmit`) -> Exit `0`; `npm run lint` (`eslint .`) -> Exit `0`; `npm test` (`vitest run`) -> `Test Files 1 passed (1)`, `Tests 7 passed (7)`; `npm run build` (`next build`) -> Exit `0`, `8/8` static routes including `/contracts`.
 - **Live PostgreSQL / TimescaleDB Verification (`5433 -> 5432`):**
-  - `uv run alembic upgrade head` -> `20261208_0006 (head)`.
-  - `seed_nse_reference_rules` seeded `24` verified rule rows and marked Sprint 2 synthetic placeholders `UNVERIFIED`.
-  - Live `TestClient(create_app())`: `GET /api/v1/contracts/underlyings` -> `200 ['BANKNIFTY', 'NIFTY']`; `GET /api/v1/contracts/rules?base_symbol=NIFTY&as_of_date=2026-01-15` -> `200 65 TUESDAY`; `GET /api/v1/contracts/rules?base_symbol=NIFTY&as_of_date=2025-12-15` -> `200 75 TUESDAY`.
+  - `uv run alembic upgrade head` -> `Running upgrade 20261208_0006 -> 20261208_0007`; `uv run alembic current` -> `20261208_0007 (head)`.
+  - Verified live `resolve_contract_lot_size` outputs on `2025-12-15` (`NIFTY_DEC23_WK_DEC15: 75`, `NIFTY_JAN06_WK_DEC15: 65`, `BN_DEC30_MO_DEC15: 35`, `BN_JAN27_MO_DEC15: 30`) and quarterly `2026-03-31` rollover (`NIFTY_QTR_DEC30_vs_DEC31: 75 65`).
 
 ## 3. Requested Next Step
-Review Sprint 3A implementation, reference verification register, tests, and `D:\Trading\AstraQuant_Sprint3A.zip`, issue Sprint 3A sign-off, and authorize **Sprint 3B**.
+Review the Sprint 3A correction report, regression tests, updated documentation, and `D:\Trading\AstraQuant_Sprint3A.zip`, issue Sprint 3A approval, and authorize **Sprint 3B**.
 ```
 
 ---

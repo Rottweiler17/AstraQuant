@@ -306,14 +306,17 @@ export function ContractCoveragePanel() {
             </div>
 
             <div className="rounded-lg border border-slate-800 bg-slate-900 p-4">
-              <div className="text-xs uppercase text-slate-400">Effective Historical Lot Size</div>
+              <div className="text-xs uppercase text-slate-400">
+                Effective Lot Size &amp; Monthly FUTIDX Tick
+              </div>
               {discovery.active_lot_size ? (
                 <div className="mt-2 space-y-1 text-xs">
                   <div className="text-xl font-bold text-slate-100">
                     {discovery.active_lot_size.lot_size} units
                   </div>
                   <div className="font-mono text-slate-300">
-                    Circular: {discovery.active_lot_size.source_circular_ref ?? "UNVERIFIED"}
+                    Circular: {discovery.active_lot_size.source_circular_ref ?? "UNVERIFIED"} (
+                    {discovery.active_lot_size.expiry_cycle})
                   </div>
                   <div className="text-slate-400">
                     Window: {discovery.active_lot_size.effective_from} &rarr;{" "}
@@ -321,8 +324,22 @@ export function ContractCoveragePanel() {
                   </div>
                 </div>
               ) : (
-                <div className="mt-2 text-xs text-amber-300">UNVERIFIED for selected date</div>
+                <div className="mt-2 text-xs text-amber-300">
+                  Contract-specific or UNVERIFIED for date (check per-contract rows below)
+                </div>
               )}
+              <div className="mt-2 border-t border-slate-800 pt-2 text-xs text-slate-300">
+                FUTIDX Month Tick:{" "}
+                {discovery.monthly_fut_tick_determination ? (
+                  <span className="font-mono text-emerald-300">
+                    {discovery.monthly_fut_tick_determination.determined_tick_size} (obs{" "}
+                    {discovery.monthly_fut_tick_determination.observation_date}:{" "}
+                    {discovery.monthly_fut_tick_determination.underlying_close_level})
+                  </span>
+                ) : (
+                  <span className="text-amber-300">UNAVAILABLE (missing prior month close)</span>
+                )}
+              </div>
             </div>
 
             <div className="rounded-lg border border-slate-800 bg-slate-900 p-4">
@@ -499,18 +516,26 @@ export function ContractCoveragePanel() {
                 <table className="w-full border-collapse text-left text-xs">
                   <thead>
                     <tr className="border-b border-slate-800 text-slate-400">
-                      <th className="py-1.5 pr-2">Effective From</th>
-                      <th className="py-1.5 pr-2">To</th>
-                      <th className="py-1.5 pr-2">Lot Size</th>
+                      <th className="py-1.5 pr-2">Cycle</th>
+                      <th className="py-1.5 pr-2">Effective Window</th>
+                      <th className="py-1.5 pr-2">Expiry Bounds</th>
+                      <th className="py-1.5 pr-2">Lot</th>
                       <th className="py-1.5 pr-2">Circular</th>
                       <th className="py-1.5">Status</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-800/70">
                     {discovery.lot_size_history.map((rev) => (
-                      <tr key={`${rev.base_symbol}-${rev.effective_from}`}>
-                        <td className="py-1.5 pr-2 font-mono">{rev.effective_from}</td>
-                        <td className="py-1.5 pr-2 font-mono">{rev.effective_to ?? "Present"}</td>
+                      <tr
+                        key={`${rev.base_symbol}-${rev.expiry_cycle}-${rev.effective_from}-${rev.contract_expiry_from ?? "all"}`}
+                      >
+                        <td className="py-1.5 pr-2 font-mono">{rev.expiry_cycle}</td>
+                        <td className="py-1.5 pr-2 font-mono">
+                          {rev.effective_from} &rarr; {rev.effective_to ?? "Present"}
+                        </td>
+                        <td className="py-1.5 pr-2 font-mono text-slate-300">
+                          {rev.contract_expiry_from ?? "*"} &ndash; {rev.contract_expiry_to ?? "*"}
+                        </td>
                         <td className="py-1.5 pr-2 font-mono font-semibold">{rev.lot_size}</td>
                         <td className="py-1.5 pr-2 font-mono text-slate-300">
                           {rev.source_circular_ref ?? "UNVERIFIED"}
@@ -612,7 +637,7 @@ export function ContractCoveragePanel() {
                           {row.volume ?? "-"} / {row.open_interest ?? "-"}
                         </td>
                         <td className="py-1.5 pr-2 font-mono">
-                          {row.historical_lot_size ?? "UNVERIFIED"}
+                          {row.historical_lot_size ?? "UNVERIFIED"} ({row.lot_size_source})
                         </td>
                         <td className="py-1.5 pr-2">
                           <span

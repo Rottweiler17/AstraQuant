@@ -123,15 +123,20 @@ class DerivativesContractModel(Base):
 
 
 class LotSizeHistoryModel(Base):
-    """Point-in-time historical lot sizes per venue and underlying."""
+    """Contract-specific & effective-dated historical lot sizes per venue and underlying."""
 
     __tablename__ = "lot_size_history"
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
     venue: Mapped[str] = mapped_column(Text, nullable=False)
     base_symbol: Mapped[str] = mapped_column(Text, nullable=False)
+    expiry_cycle: Mapped[str] = mapped_column(
+        Text, nullable=False, default="ALL", server_default="ALL"
+    )
     effective_from: Mapped[date] = mapped_column(Date, nullable=False)
     effective_to: Mapped[date | None] = mapped_column(Date, nullable=True)
+    contract_expiry_from: Mapped[date | None] = mapped_column(Date, nullable=True)
+    contract_expiry_to: Mapped[date | None] = mapped_column(Date, nullable=True)
     lot_size: Mapped[int] = mapped_column(Integer, nullable=False)
     source_circular_ref: Mapped[str | None] = mapped_column(Text, nullable=True)
     verification_status: Mapped[str] = mapped_column(
@@ -141,7 +146,18 @@ class LotSizeHistoryModel(Base):
 
     __table_args__ = (
         CheckConstraint("lot_size > 0", name="ck_lot_size_history_positive"),
-        UniqueConstraint("venue", "base_symbol", "effective_from", name="uq_lot_size_effective"),
+        CheckConstraint(
+            "expiry_cycle IN ('ALL', 'WEEKLY', 'MONTHLY', 'QUARTERLY', 'HALF_YEARLY')",
+            name="ck_lot_size_expiry_cycle",
+        ),
+        UniqueConstraint(
+            "venue",
+            "base_symbol",
+            "expiry_cycle",
+            "effective_from",
+            "contract_expiry_from",
+            name="uq_lot_size_contract_rule",
+        ),
     )
 
 
@@ -202,6 +218,42 @@ class TickSizeHistoryModel(Base):
             "effective_from",
             "min_underlying_level",
             name="uq_tick_size_effective",
+        ),
+    )
+
+
+class MonthlyIndexTickDeterminationModel(Base):
+    """Prior-month-end index closing observations determining next month FUTIDX tick size."""
+
+    __tablename__ = "monthly_index_tick_determinations"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    venue: Mapped[str] = mapped_column(Text, nullable=False)
+    base_symbol: Mapped[str] = mapped_column(Text, nullable=False)
+    applicable_year: Mapped[int] = mapped_column(Integer, nullable=False)
+    applicable_month: Mapped[int] = mapped_column(Integer, nullable=False)
+    observation_date: Mapped[date] = mapped_column(Date, nullable=False)
+    underlying_close_level: Mapped[Decimal] = mapped_column(Numeric(18, 4), nullable=False)
+    determined_tick_size: Mapped[Decimal] = mapped_column(Numeric(18, 8), nullable=False)
+    source_circular_ref: Mapped[str] = mapped_column(
+        Text, nullable=False, default="NSE/FAOP/67135"
+    )
+    observation_source: Mapped[str] = mapped_column(Text, nullable=False)
+    verification_status: Mapped[str] = mapped_column(
+        Text, nullable=False, default="VERIFIED", server_default="VERIFIED"
+    )
+    notes: Mapped[str] = mapped_column(Text, nullable=False, default="", server_default="")
+
+    __table_args__ = (
+        CheckConstraint("applicable_month >= 1 AND applicable_month <= 12", name="ck_tick_month"),
+        CheckConstraint("underlying_close_level > 0", name="ck_tick_obs_level_pos"),
+        CheckConstraint("determined_tick_size > 0", name="ck_tick_obs_size_pos"),
+        UniqueConstraint(
+            "venue",
+            "base_symbol",
+            "applicable_year",
+            "applicable_month",
+            name="uq_monthly_tick_determination",
         ),
     )
 

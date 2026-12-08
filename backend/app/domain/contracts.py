@@ -59,23 +59,33 @@ class ContractSpecificationRule(BaseModel):
 
 
 class LotSizeRevision(BaseModel):
-    """Effective-dated historical lot size rule backed by an exchange circular or gap flag."""
+    """Contract-cycle and effective-dated historical lot size rule backed by circular proof."""
 
     model_config = ConfigDict(frozen=True)
 
     venue: str = Field(min_length=2, max_length=16)
     base_symbol: str = Field(min_length=2, max_length=32)
+    expiry_cycle: Literal["ALL", "WEEKLY", "MONTHLY", "QUARTERLY", "HALF_YEARLY"] = "ALL"
     effective_from: date
     effective_to: date | None = None
+    contract_expiry_from: date | None = None
+    contract_expiry_to: date | None = None
     lot_size: int = Field(gt=0)
     source_circular_ref: str | None = None
     verification_status: VerificationStatus = VerificationStatus.VERIFIED
+    lot_size_source: str = "CIRCULAR_RULE"
     notes: str = ""
 
     @model_validator(mode="after")
     def _validate_effective_window(self) -> "LotSizeRevision":
         if self.effective_to is not None and self.effective_to < self.effective_from:
             raise ValueError("effective_to must be >= effective_from")
+        if (
+            self.contract_expiry_from is not None
+            and self.contract_expiry_to is not None
+            and self.contract_expiry_to < self.contract_expiry_from
+        ):
+            raise ValueError("contract_expiry_to must be >= contract_expiry_from")
         return self
 
 
@@ -106,6 +116,24 @@ class TickSizeRule(BaseModel):
         ):
             raise ValueError("max_underlying_level must be >= min_underlying_level")
         return self
+
+
+class MonthlyTickDetermination(BaseModel):
+    """Prior-month-end index closing observation governing next month's FUTIDX tick size."""
+
+    model_config = ConfigDict(frozen=True)
+
+    venue: str = Field(min_length=2, max_length=16)
+    base_symbol: str = Field(min_length=2, max_length=32)
+    applicable_year: int = Field(ge=2020, le=2100)
+    applicable_month: int = Field(ge=1, le=12)
+    observation_date: date
+    underlying_close_level: Decimal = Field(gt=Decimal("0"))
+    determined_tick_size: Decimal = Field(gt=Decimal("0"))
+    source_circular_ref: str = "NSE/FAOP/67135"
+    observation_source: str
+    verification_status: VerificationStatus = VerificationStatus.VERIFIED
+    notes: str = ""
 
 
 class StrikeSchemeRule(BaseModel):
@@ -273,6 +301,8 @@ class MasterIngestionSummary(BaseModel):
     snapshots_inserted: int = Field(ge=0)
     snapshots_skipped_idempotent: int = Field(ge=0)
     linkages_upserted: int = Field(ge=0)
+    parser_compatibility_status: VerificationStatus = VerificationStatus.UNVERIFIED
+    parser_notes: str = ""
 
 
 class AtmResolution(BaseModel):
@@ -299,6 +329,7 @@ class ContractDiscoveryResult(BaseModel):
     underlying: UnderlyingIndexSpec
     active_spec_rule: ContractSpecificationRule | None = None
     active_lot_size: LotSizeRevision | None = None
+    monthly_fut_tick_determination: MonthlyTickDetermination | None = None
     active_tick_rules: list[TickSizeRule] = Field(default_factory=list)
     active_strike_schemes: list[StrikeSchemeRule] = Field(default_factory=list)
     lot_size_history: list[LotSizeRevision] = Field(default_factory=list)
@@ -337,6 +368,8 @@ class OptionChainScanRow(BaseModel):
     data_quality_status: Literal["CLEAN", "DEGRADED", "STALE", "GAP_AFFECTED"]
     quality_notes: str = ""
     historical_lot_size: int | None = None
+    lot_size_source: str = "UNVERIFIED"
+    expiry_cycle: ExpiryCycle | None = None
     verification_status: VerificationStatus = VerificationStatus.UNVERIFIED
     is_synthetic: bool = False
 

@@ -228,10 +228,28 @@ export interface ContractSpecificationRule {
 export interface LotSizeRevision {
   venue: string;
   base_symbol: string;
+  expiry_cycle: "ALL" | "WEEKLY" | "MONTHLY" | "QUARTERLY" | "HALF_YEARLY" | string;
   effective_from: string;
   effective_to: string | null;
+  contract_expiry_from: string | null;
+  contract_expiry_to: string | null;
   lot_size: number;
   source_circular_ref: string | null;
+  verification_status: VerificationStatus;
+  lot_size_source: string;
+  notes: string;
+}
+
+export interface MonthlyTickDetermination {
+  venue: string;
+  base_symbol: string;
+  applicable_year: number;
+  applicable_month: number;
+  observation_date: string;
+  underlying_close_level: string;
+  determined_tick_size: string;
+  source_circular_ref: string;
+  observation_source: string;
   verification_status: VerificationStatus;
   notes: string;
 }
@@ -360,6 +378,7 @@ export interface ContractDiscoveryResult {
   underlying: UnderlyingIndexSpec;
   active_spec_rule: ContractSpecificationRule | null;
   active_lot_size: LotSizeRevision | null;
+  monthly_fut_tick_determination: MonthlyTickDetermination | null;
   active_tick_rules: TickSizeRule[];
   active_strike_schemes: StrikeSchemeRule[];
   lot_size_history: LotSizeRevision[];
@@ -394,6 +413,8 @@ export interface OptionChainScanRow {
   data_quality_status: "CLEAN" | "DEGRADED" | "STALE" | "GAP_AFFECTED";
   quality_notes: string;
   historical_lot_size: number | null;
+  lot_size_source: string;
+  expiry_cycle: string | null;
   verification_status: VerificationStatus;
   is_synthetic: boolean;
 }

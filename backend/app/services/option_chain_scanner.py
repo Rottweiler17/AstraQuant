@@ -14,11 +14,17 @@ from backend.app.db.models import (
     DataCapabilityProfileModel,
     DataQualityEventModel,
     DataSourceModel,
+    DerivativesContractModel,
     InstrumentModel,
+    InstrumentSnapshotModel,
     OptionChainSnapshotModel,
 )
-from backend.app.domain.contracts import OptionChainScanResult, OptionChainScanRow
-from backend.app.domain.enums import AssetClass, VerificationStatus
+from backend.app.domain.contracts import (
+    LotSizeRevision,
+    OptionChainScanResult,
+    OptionChainScanRow,
+)
+from backend.app.domain.enums import AssetClass, ExpiryCycle, VerificationStatus
 from backend.app.services.capability_gates import require_option_chain_read_access
 from backend.app.services.contract_discovery import ContractDiscoveryService, _as_of_utc_end
 from backend.app.storage.duckdb_engine import DuckDBQueryEngine
@@ -120,7 +126,6 @@ class OptionChainScannerService:
                     rows=[],
                 )
 
-        # Resolve and validate source(s) for option-chain + requested cadence_sec.
         if source_id is not None:
             src_row, prof, _ = require_option_chain_read_access(
                 session, source_id, cadence_sec, today
@@ -151,22 +156,51 @@ class OptionChainScannerService:
                 )
 
         authorized_by_id = {src.source_id: (src, prof) for src, prof in authorized_sources}
-        lot_cache: dict[date, tuple[int | None, VerificationStatus]] = {}
+        contract_meta_cache: dict[str, tuple[UUID | None, str | None]] = {}
+        lot_cache: dict[
+            tuple[str, str | None, date, date], LotSizeRevision | None
+        ] = {}
 
-        def _lot_for_date(obs_date: date) -> tuple[int | None, VerificationStatus]:
-            if obs_date not in lot_cache:
-                lot_rev = self._discovery.resolve_effective_lot_size(
+        def _resolve_for_contract(
+            canonical_sym: str, obs_date: date, row_exp: date
+        ) -> tuple[LotSizeRevision | None, ExpiryCycle | None]:
+            if canonical_sym not in contract_meta_cache:
+                row = session.execute(
+                    select(InstrumentModel.instrument_id, DerivativesContractModel.expiry_cycle)
+                    .outerjoin(
+                        DerivativesContractModel,
+                        DerivativesContractModel.instrument_id == InstrumentModel.instrument_id,
+                    )
+                    .where(InstrumentModel.canonical_symbol == canonical_sym)
+                ).first()
+                contract_meta_cache[canonical_sym] = (row[0], row[1]) if row else (None, None)
+
+            inst_id, exp_cycle = contract_meta_cache[canonical_sym]
+            cache_key = (canonical_sym, exp_cycle, row_exp, obs_date)
+            if cache_key not in lot_cache:
+                master_snap: InstrumentSnapshotModel | None = None
+                if inst_id is not None:
+                    master_snap = session.execute(
+                        select(InstrumentSnapshotModel)
+                        .where(
+                            InstrumentSnapshotModel.instrument_id == inst_id,
+                            InstrumentSnapshotModel.as_of_date <= obs_date,
+                        )
+                        .order_by(InstrumentSnapshotModel.as_of_date.desc())
+                        .limit(1)
+                    ).scalar_one_or_none()
+                lot_cache[cache_key] = self._discovery.resolve_contract_lot_size(
                     session,
                     venue=normalized_venue,
                     base_symbol=normalized_symbol,
                     as_of_date=obs_date,
+                    expiry_cycle=exp_cycle,
+                    expiry_date=row_exp,
+                    master_snapshot=master_snap,
                 )
-                lot_cache[obs_date] = (
-                    (lot_rev.lot_size, lot_rev.verification_status)
-                    if lot_rev is not None
-                    else (None, VerificationStatus.UNVERIFIED)
-                )
-            return lot_cache[obs_date]
+            rev = lot_cache[cache_key]
+            parsed_cycle = ExpiryCycle(exp_cycle) if exp_cycle is not None else None
+            return rev, parsed_cycle
 
         rows: list[OptionChainScanRow] = []
         bounded_limit = max(1, min(limit, 500))
@@ -220,7 +254,9 @@ class OptionChainScannerService:
                         if r.get("ts_receipt_ns") is not None
                         else None
                     )
-                    lot_val, lot_verif = _lot_for_date(ts_exch.astimezone(_IST).date())
+                    lot_rev, exp_cycle = _resolve_for_contract(
+                        canon, ts_exch.astimezone(_IST).date(), row_exp
+                    )
                     rows.append(
                         OptionChainScanRow(
                             ts_exchange_utc=ts_exch,
@@ -253,8 +289,14 @@ class OptionChainScannerService:
                             cadence_sec=int(r["cadence_sec"]),
                             data_quality_status=qa_status,
                             quality_notes=qa_notes,
-                            historical_lot_size=lot_val,
-                            verification_status=lot_verif,
+                            historical_lot_size=lot_rev.lot_size if lot_rev else None,
+                            lot_size_source=lot_rev.lot_size_source if lot_rev else "UNVERIFIED",
+                            expiry_cycle=exp_cycle,
+                            verification_status=(
+                                lot_rev.verification_status
+                                if lot_rev
+                                else VerificationStatus.UNVERIFIED
+                            ),
                             is_synthetic=auth_src.is_synthetic,
                         )
                     )
@@ -302,7 +344,11 @@ class OptionChainScannerService:
                         dataset_type="OPTION_CHAIN_BASELINE",
                     )
                 qa_status, qa_notes = qa_cache[src.source_id]
-                lot_val, lot_verif = _lot_for_date(snap.ts_exchange_utc.astimezone(_IST).date())
+                lot_rev, exp_cycle = _resolve_for_contract(
+                    inst.canonical_symbol,
+                    snap.ts_exchange_utc.astimezone(_IST).date(),
+                    snap.expiry_date,
+                )
                 rows.append(
                     OptionChainScanRow(
                         ts_exchange_utc=snap.ts_exchange_utc,
@@ -323,8 +369,14 @@ class OptionChainScannerService:
                         cadence_sec=snap.cadence_sec,
                         data_quality_status=qa_status,
                         quality_notes=qa_notes,
-                        historical_lot_size=lot_val,
-                        verification_status=lot_verif,
+                        historical_lot_size=lot_rev.lot_size if lot_rev else None,
+                        lot_size_source=lot_rev.lot_size_source if lot_rev else "UNVERIFIED",
+                        expiry_cycle=exp_cycle,
+                        verification_status=(
+                            lot_rev.verification_status
+                            if lot_rev
+                            else VerificationStatus.UNVERIFIED
+                        ),
                         is_synthetic=src.is_synthetic,
                     )
                 )

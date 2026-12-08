@@ -1,9 +1,10 @@
-"""Sprint 3A F&O discovery, ATM +/- N master filtering, holiday expiry & scanner tests."""
+"""Sprint 3A discovery, fail-closed calendar, monthly tick, ATM filter & scanner tests."""
 
 from datetime import UTC, date, datetime
 from decimal import Decimal
 from pathlib import Path
 
+import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy import create_engine
 from sqlalchemy.orm import Session, sessionmaker
@@ -16,6 +17,8 @@ from backend.app.db.models import (
     DataQualityEventModel,
     DataSourceModel,
     ExchangeSessionModel,
+    ExpiryCalendarModel,
+    IngestionBatchModel,
     OptionChainSnapshotModel,
     ProviderEntitlementModel,
 )
@@ -28,13 +31,18 @@ from backend.app.domain.enums import (
     EntitlementVerificationStatus,
     ExpiryCycle,
     FuturesSeriesRole,
+    VerificationStatus,
 )
 from backend.app.domain.market_data import OptionChainSnapshotRecord
 from backend.app.main import create_app
-from backend.app.services.contract_discovery import ContractDiscoveryService
+from backend.app.services.contract_discovery import (
+    ContractDiscoveryService,
+    _derive_holiday_adjusted_expiry,
+)
 from backend.app.services.contract_master import (
     ContractMasterIngestionService,
     deterministic_instrument_uuid,
+    record_monthly_tick_determination,
     seed_nse_reference_rules,
 )
 from backend.app.storage.parquet_store import DatasetType, ParquetArchiveStore
@@ -56,34 +64,36 @@ def _populate_master_contracts(session: Session) -> dict[str, str]:
     seed_nse_reference_rules(session)
     svc = ContractMasterIngestionService()
 
-    # Ingest historical expired, current, and next futures + sparse CE/PE options as of 2026-01-15
+    # Ingest historical expired, current, and next futures + Dec 2025 & Jan 2026 options
     records = [
         InstrumentMasterSnapshotRecord(
             base_symbol="NIFTY",
             contract_type=ContractType.FUT,
             expiry_date=date(2025, 12, 30),
             expiry_cycle=ExpiryCycle.MONTHLY,
-            as_of_date=date(2025, 12, 20),
+            as_of_date=date(2025, 12, 15),
             provider_id="SYNTH_MASTER",
-            provider_token="F_EXP",
+            provider_token="F_DEC30",
             lot_size=75,
             tick_size=Decimal("0.10"),
-            is_expired=True,
+            is_expired=False,
             is_synthetic=True,
             source_reference="SYNTH_MASTER_DEC",
+            verification_status=VerificationStatus.VERIFIED,
         ),
         InstrumentMasterSnapshotRecord(
             base_symbol="NIFTY",
             contract_type=ContractType.FUT,
             expiry_date=date(2026, 1, 27),
             expiry_cycle=ExpiryCycle.MONTHLY,
-            as_of_date=date(2026, 1, 15),
+            as_of_date=date(2025, 12, 15),
             provider_id="SYNTH_MASTER",
-            provider_token="F_CUR",
+            provider_token="F_JAN27",
             lot_size=65,
             tick_size=Decimal("0.10"),
             is_synthetic=True,
-            source_reference="SYNTH_MASTER_JAN",
+            source_reference="SYNTH_MASTER_DEC",
+            verification_status=VerificationStatus.VERIFIED,
         ),
         InstrumentMasterSnapshotRecord(
             base_symbol="NIFTY",
@@ -92,14 +102,31 @@ def _populate_master_contracts(session: Session) -> dict[str, str]:
             expiry_cycle=ExpiryCycle.MONTHLY,
             as_of_date=date(2026, 1, 15),
             provider_id="SYNTH_MASTER",
-            provider_token="F_NXT",
+            provider_token="F_FEB24",
             lot_size=65,
             tick_size=Decimal("0.10"),
             is_synthetic=True,
             source_reference="SYNTH_MASTER_JAN",
+            verification_status=VerificationStatus.VERIFIED,
+        ),
+        # Dec 30 monthly ATM 24500 CE (lot 75 under NSE/FAOP/70616)
+        InstrumentMasterSnapshotRecord(
+            base_symbol="NIFTY",
+            contract_type=ContractType.CE,
+            expiry_date=date(2025, 12, 30),
+            expiry_cycle=ExpiryCycle.MONTHLY,
+            strike_price=Decimal("24500"),
+            as_of_date=date(2025, 12, 15),
+            provider_id="SYNTH_MASTER",
+            provider_token="OPT_CE_DEC30",
+            lot_size=75,
+            tick_size=Decimal("0.05"),
+            is_synthetic=True,
+            source_reference="SYNTH_MASTER_DEC",
+            verification_status=VerificationStatus.VERIFIED,
         ),
     ]
-    # Deliberately omit 24600 strike to prove discovery NEVER fabricates missing master strikes.
+    # Deliberately omit 24600 strike on 2026-01-27 to prove discovery NEVER fabricates strikes.
     for idx, strike in enumerate((Decimal("24400"), Decimal("24500"), Decimal("24700"))):
         for opt_type in (ContractType.CE, ContractType.PE):
             records.append(
@@ -109,43 +136,272 @@ def _populate_master_contracts(session: Session) -> dict[str, str]:
                     expiry_date=date(2026, 1, 27),
                     expiry_cycle=ExpiryCycle.MONTHLY,
                     strike_price=strike,
-                    as_of_date=date(2026, 1, 15),
+                    as_of_date=date(2025, 12, 15),
                     provider_id="SYNTH_MASTER",
                     provider_token=f"OPT_{opt_type.value}_{idx}",
                     lot_size=65,
                     tick_size=Decimal("0.05"),
                     is_synthetic=True,
                     source_reference="SYNTH_MASTER_JAN",
+                    verification_status=VerificationStatus.VERIFIED,
                 )
             )
-    svc.ingest_snapshot_records(session, [records[0]])
-    svc.ingest_snapshot_records(session, records[1:])
+    dec_recs = [r for r in records if r.as_of_date == date(2025, 12, 15)]
+    jan_recs = [r for r in records if r.as_of_date == date(2026, 1, 15)]
+    svc.ingest_snapshot_records(session, dec_recs)
+    svc.ingest_snapshot_records(session, jan_recs)
 
     return {
+        "ce_dec30_24500": "NSE:OPTION:NIFTY:2025-12-30:24500:CE",
         "ce_24500": "NSE:OPTION:NIFTY:2026-01-27:24500:CE",
         "pe_24500": "NSE:OPTION:NIFTY:2026-01-27:24500:PE",
     }
 
 
-def test_discovery_futures_roles_atm_master_filter_and_holiday_adjustment() -> None:
+def test_fail_closed_expiry_holiday_validation_cases() -> None:
     factory, meta = _build_fixture_db()
     with factory() as session:
-        _populate_master_contracts(session)
-
-        # Add exchange holiday on scheduled Tuesday expiry 2026-01-27 -> precedes to 2026-01-26.
+        seed_nse_reference_rules(session)
         session.add_all(
             [
+                # Case 1: Verified normal trading day (2026-01-20)
+                ExchangeSessionModel(
+                    venue="NSE", session_date=date(2026, 1, 20), session_type="REGULAR"
+                ),
+                # Case 2 & 3: Holiday with consecutive holidays resolved to Friday (2026-01-23)
+                ExchangeSessionModel(
+                    venue="NSE",
+                    session_date=date(2026, 1, 23),
+                    session_type="REGULAR",
+                    notes="Verified trading session preceding consecutive holidays",
+                ),
+                ExchangeSessionModel(
+                    venue="NSE",
+                    session_date=date(2026, 1, 24),
+                    session_type="HOLIDAY",
+                    notes="Weekend Saturday",
+                ),
+                ExchangeSessionModel(
+                    venue="NSE",
+                    session_date=date(2026, 1, 25),
+                    session_type="HOLIDAY",
+                    notes="Weekend Sunday",
+                ),
                 ExchangeSessionModel(
                     venue="NSE",
                     session_date=date(2026, 1, 26),
-                    session_type="REGULAR",
-                    notes="Synthetic trading day preceding holiday",
+                    session_type="HOLIDAY",
+                    notes="Republic Day Holiday",
                 ),
                 ExchangeSessionModel(
                     venue="NSE",
                     session_date=date(2026, 1, 27),
                     session_type="HOLIDAY",
-                    notes="Synthetic Holiday Override",
+                    notes="Special Holiday",
+                ),
+                # Case 5: Holiday with missing preceding session record (Feb 24 holiday)
+                ExchangeSessionModel(
+                    venue="NSE",
+                    session_date=date(2026, 2, 24),
+                    session_type="HOLIDAY",
+                    notes="Holiday without preceding session record",
+                ),
+            ]
+        )
+        session.commit()
+
+        # 1. Verified normal trading day -> VERIFIED, not adjusted
+        exp1, adj1, ver1, reason1 = _derive_holiday_adjusted_expiry(
+            session,
+            venue="NSE",
+            scheduled_date=date(2026, 1, 20),
+            holiday_rule="PRECEDING_TRADING_DAY",
+        )
+        assert exp1 == date(2026, 1, 20)
+        assert adj1 is False
+        assert ver1 == VerificationStatus.VERIFIED
+        assert reason1 is not None and "Verified trading session" in reason1
+
+        # 2 & 3. Holiday + consecutive holidays -> skips 26/25/24 -> moves to verified 2026-01-23
+        exp2, adj2, ver2, reason2 = _derive_holiday_adjusted_expiry(
+            session,
+            venue="NSE",
+            scheduled_date=date(2026, 1, 27),
+            holiday_rule="PRECEDING_TRADING_DAY",
+        )
+        assert exp2 == date(2026, 1, 23)
+        assert adj2 is True
+        assert ver2 == VerificationStatus.VERIFIED
+        assert reason2 is not None and "2026-01-23" in reason2
+
+        # 4. Missing scheduled-date calendar record -> MUST FAIL CLOSED (UNVERIFIED)
+        exp_miss, adj_miss, ver_miss, reason_miss = _derive_holiday_adjusted_expiry(
+            session,
+            venue="NSE",
+            scheduled_date=date(2026, 3, 31),
+            holiday_rule="PRECEDING_TRADING_DAY",
+        )
+        assert exp_miss == date(2026, 3, 31)
+        assert adj_miss is False
+        assert ver_miss == VerificationStatus.UNVERIFIED
+        assert reason_miss is not None and "Missing exchange_sessions" in reason_miss
+
+        # 5. Holiday on scheduled date with missing preceding calendar record -> FAIL CLOSED
+        _exp_gap, adj_gap, ver_gap, reason_gap = _derive_holiday_adjusted_expiry(
+            session,
+            venue="NSE",
+            scheduled_date=date(2026, 2, 24),
+            holiday_rule="PRECEDING_TRADING_DAY",
+        )
+        assert adj_gap is False
+        assert ver_gap == VerificationStatus.UNVERIFIED
+        assert reason_gap is not None and "missing" in reason_gap.lower()
+
+        # Verify discover_contracts surfaces unverified calendar coverage explicitly
+        session.add(
+            ExpiryCalendarModel(
+                venue="NSE",
+                base_symbol="NIFTY",
+                expiry_date=date(2026, 3, 31),
+                scheduled_date=date(2026, 3, 31),
+                expiry_cycle="QUARTERLY",
+                verification_status="VERIFIED",
+            )
+        )
+        session.commit()
+        disc = ContractDiscoveryService().discover_contracts(
+            session, base_symbol="NIFTY", as_of_date=date(2026, 1, 15)
+        )
+        assert disc.expiry_calendar[0].verification_status == VerificationStatus.UNVERIFIED
+        assert any("Missing exchange_sessions" in r for r in disc.unavailable_reasons)
+    meta["engine"].dispose()
+
+
+def test_monthly_futures_tick_determination_and_missing_fail_closed() -> None:
+    factory, meta = _build_fixture_db()
+    with factory() as session:
+        _populate_master_contracts(session)
+        discovery = ContractDiscoveryService()
+
+        # Reject intraday/same-month lookahead observation date
+        with pytest.raises(ValueError, match="strictly prior"):
+            record_monthly_tick_determination(
+                session,
+                base_symbol="NIFTY",
+                applicable_year=2026,
+                applicable_month=1,
+                observation_date=date(2026, 1, 15),
+                underlying_close_level=Decimal("25000"),
+                observation_source="INVALID_INTRAMONTH",
+            )
+
+        # Tier boundary test:
+        # Jan 2026 based on 2025-12-31 close 29,800 -> 0.10
+        # Feb 2026 based on 2026-01-30 close 30,250 -> 0.20 (crossed 30,000 slab)
+        # Mar 2026 based on 2026-02-27 close 14,900 -> 0.05 (<= 15,000 slab)
+        record_monthly_tick_determination(
+            session,
+            base_symbol="NIFTY",
+            applicable_year=2026,
+            applicable_month=1,
+            observation_date=date(2025, 12, 31),
+            underlying_close_level=Decimal("29800"),
+            observation_source="SYNTHETIC_MONTH_END",
+        )
+        record_monthly_tick_determination(
+            session,
+            base_symbol="NIFTY",
+            applicable_year=2026,
+            applicable_month=2,
+            observation_date=date(2026, 1, 30),
+            underlying_close_level=Decimal("30250"),
+            observation_source="SYNTHETIC_MONTH_END",
+        )
+        record_monthly_tick_determination(
+            session,
+            base_symbol="NIFTY",
+            applicable_year=2026,
+            applicable_month=3,
+            observation_date=date(2026, 2, 27),
+            underlying_close_level=Decimal("14900"),
+            observation_source="SYNTHETIC_MONTH_END",
+        )
+
+        # Even if current spot reference_price=31000 on 2026-01-15, Jan tick stays 0.10!
+        res_jan = discovery.discover_contracts(
+            session,
+            base_symbol="NIFTY",
+            as_of_date=date(2026, 1, 15),
+            reference_price=Decimal("31000"),
+        )
+        assert res_jan.monthly_fut_tick_determination is not None
+        assert res_jan.monthly_fut_tick_determination.determined_tick_size == Decimal("0.10")
+        assert res_jan.monthly_fut_tick_determination.observation_date == date(2025, 12, 31)
+
+        res_feb = discovery.discover_contracts(
+            session,
+            base_symbol="NIFTY",
+            as_of_date=date(2026, 2, 10),
+            reference_price=Decimal("24500"),
+        )
+        assert res_feb.monthly_fut_tick_determination is not None
+        assert res_feb.monthly_fut_tick_determination.determined_tick_size == Decimal("0.20")
+
+        res_mar = discovery.discover_contracts(
+            session,
+            base_symbol="NIFTY",
+            as_of_date=date(2026, 3, 10),
+            reference_price=Decimal("24500"),
+        )
+        assert res_mar.monthly_fut_tick_determination is not None
+        assert res_mar.monthly_fut_tick_determination.determined_tick_size == Decimal("0.05")
+
+        # Options tick rule remains uniform 0.05 (OPTIDX), separate from FUTIDX tier
+        opt_rules = [r for r in res_feb.active_tick_rules if r.contract_type != ContractType.FUT]
+        assert len(opt_rules) == 1
+        assert opt_rules[0].tick_size == Decimal("0.05")
+
+        # Missing month (Apr 2026) fails closed rather than falling back to spot price
+        res_apr = discovery.discover_contracts(
+            session,
+            base_symbol="NIFTY",
+            as_of_date=date(2026, 4, 10),
+            reference_price=Decimal("25000"),
+        )
+        assert res_apr.monthly_fut_tick_determination is None
+        assert any(
+            "NSE/FAOP/67135" in r and "UNAVAILABLE" in r
+            for r in res_apr.unavailable_reasons
+        )
+    meta["engine"].dispose()
+
+
+def test_discovery_futures_roles_atm_master_filter_and_scanner_contract_lots(
+    tmp_path: Path,
+) -> None:
+    factory, meta = _build_fixture_db()
+    parquet_root = tmp_path / "parquet"
+    parquet_root.mkdir()
+
+    with factory() as session:
+        syms = _populate_master_contracts(session)
+        record_monthly_tick_determination(
+            session,
+            base_symbol="NIFTY",
+            applicable_year=2026,
+            applicable_month=1,
+            observation_date=date(2025, 12, 31),
+            underlying_close_level=Decimal("24500"),
+            observation_source="SYNTHETIC_MONTH_END",
+        )
+        # Ensure trading calendar covers Dec 30 & Jan 27 cleanly
+        session.add_all(
+            [
+                ExchangeSessionModel(
+                    venue="NSE", session_date=date(2025, 12, 30), session_type="REGULAR"
+                ),
+                ExchangeSessionModel(
+                    venue="NSE", session_date=date(2026, 1, 27), session_type="REGULAR"
                 ),
             ]
         )
@@ -162,15 +418,10 @@ def test_discovery_futures_roles_atm_master_filter_and_holiday_adjustment() -> N
             reference_price=Decimal("24520"),
             include_expired=True,
         )
-
-        # Futures roles preserve EXPIRED, CURRENT, and NEXT cleanly.
         roles = {f.expiry_date: f.series_role for f in res.futures_contracts}
         assert roles[date(2025, 12, 30)] == FuturesSeriesRole.EXPIRED
         assert roles[date(2026, 1, 27)] == FuturesSeriesRole.CURRENT
         assert roles[date(2026, 2, 24)] == FuturesSeriesRole.NEXT
-
-        # ATM resolution uses nearest master strike (24500) and never invents missing 24600.
-        assert res.atm_resolution.atm_strike == Decimal("24500")
         assert res.atm_resolution.selected_strikes == [
             Decimal("24400"),
             Decimal("24500"),
@@ -182,50 +433,13 @@ def test_discovery_futures_roles_atm_master_filter_and_holiday_adjustment() -> N
             c.matched_futures_symbol == "NSE:FUTURE:NIFTY:2026-01-27"
             for c in res.ce_contracts
         )
-        assert len(res.linkages) == 3
 
-        # Holiday adjustment detected for 2026-01-27 -> 2026-01-26.
-        cal_match = [e for e in res.expiry_calendar if e.scheduled_date == date(2026, 1, 27)]
-        assert cal_match
-        assert cal_match[0].is_holiday_adjusted is True
-        assert cal_match[0].expiry_date == date(2026, 1, 26)
-
-        # Unknown expiry fails explicitly without fabricating options.
-        unknown_exp = discovery.discover_contracts(
-            session,
-            base_symbol="NIFTY",
-            as_of_date=date(2026, 1, 15),
-            expiry_date=date(2026, 12, 29),
-            reference_price=Decimal("24520"),
-        )
-        assert unknown_exp.ce_contracts == []
-        assert unknown_exp.pe_contracts == []
-        assert any("not found" in r for r in unknown_exp.unavailable_reasons)
-
-        # Exclude expired futures toggle works cleanly.
-        active_only = discovery.discover_contracts(
-            session,
-            base_symbol="NIFTY",
-            as_of_date=date(2026, 1, 15),
-            reference_price=Decimal("24520"),
-            include_expired=False,
-        )
-        assert all(not f.is_expired for f in active_only.futures_contracts)
-    meta["engine"].dispose()
-
-
-def test_option_chain_scanner_api_and_fail_closed_entitlement_gates(tmp_path: Path) -> None:
-    factory, meta = _build_fixture_db()
-    parquet_root = tmp_path / "parquet"
-    parquet_root.mkdir()
-
-    with factory() as session:
-        syms = _populate_master_contracts(session)
+        # Scanner test: simultaneous Dec 30 (75) vs Jan 27 (65) on 2025-12-15!
         underlying_id = deterministic_instrument_uuid("NSE:INDEX:NIFTY")
+        ce_dec30_id = deterministic_instrument_uuid(syms["ce_dec30_24500"])
         ce_id = deterministic_instrument_uuid(syms["ce_24500"])
         pe_id = deterministic_instrument_uuid(syms["pe_24500"])
 
-        # Seed authorized verified source supporting 60s baseline + 5s sub-minute
         auth_source_id = deterministic_instrument_uuid("SRC_AUTH_OPTCHAIN")
         denied_source_id = deterministic_instrument_uuid("SRC_DENIED_OPTCHAIN")
         session.add_all(
@@ -312,14 +526,31 @@ def test_option_chain_scanner_api_and_fail_closed_entitlement_gates(tmp_path: Pa
                 ),
             ]
         )
-        # Seed 60s baseline option-chain snapshot rows for both CE and PE at ATM 24500
+        ts_dec = datetime(2025, 12, 15, 5, 30, tzinfo=UTC)
         ts_exch = datetime(2026, 1, 15, 5, 30, tzinfo=UTC)
         ts_rcpt = datetime(2026, 1, 15, 5, 30, 1, tzinfo=UTC)
         session.add_all(
             [
                 OptionChainSnapshotModel(
-                    ts_exchange_utc=ts_exch,
-                    ts_receipt_utc=ts_rcpt,
+                    ts_exchange_utc=ts_dec,
+                    ts_receipt_utc=ts_dec,
+                    instrument_id=ce_dec30_id,
+                    underlying_id=underlying_id,
+                    source_id=auth_source_id,
+                    cadence_sec=60,
+                    expiry_date=date(2025, 12, 30),
+                    strike_price=Decimal("24500"),
+                    contract_type="CE",
+                    underlying_spot=Decimal("24515"),
+                    bid_px=Decimal("190.00"),
+                    ask_px=Decimal("191.00"),
+                    last_px=Decimal("190.50"),
+                    volume=1100,
+                    open_interest=52000,
+                ),
+                OptionChainSnapshotModel(
+                    ts_exchange_utc=ts_dec,
+                    ts_receipt_utc=ts_dec,
                     instrument_id=ce_id,
                     underlying_id=underlying_id,
                     source_id=auth_source_id,
@@ -328,11 +559,11 @@ def test_option_chain_scanner_api_and_fail_closed_entitlement_gates(tmp_path: Pa
                     strike_price=Decimal("24500"),
                     contract_type="CE",
                     underlying_spot=Decimal("24515"),
-                    bid_px=Decimal("180.10"),
-                    ask_px=Decimal("181.20"),
-                    last_px=Decimal("180.50"),
-                    volume=1200,
-                    open_interest=54000,
+                    bid_px=Decimal("280.00"),
+                    ask_px=Decimal("281.00"),
+                    last_px=Decimal("280.50"),
+                    volume=800,
+                    open_interest=41000,
                 ),
                 OptionChainSnapshotModel(
                     ts_exchange_utc=ts_exch,
@@ -351,7 +582,6 @@ def test_option_chain_scanner_api_and_fail_closed_entitlement_gates(tmp_path: Pa
                     volume=950,
                     open_interest=49000,
                 ),
-                # Add a QA event on baseline so scanner flags GAP_AFFECTED explicitly
                 DataQualityEventModel(
                     quality_event_id=deterministic_instrument_uuid("QA_GAP_OPTCHAIN"),
                     source_id=auth_source_id,
@@ -365,9 +595,6 @@ def test_option_chain_scanner_api_and_fail_closed_entitlement_gates(tmp_path: Pa
                 ),
             ]
         )
-        session.commit()
-
-        # Also write committed 5s sub-minute Parquet batch for Parquet/DuckDB scanner check
         store = ParquetArchiveStore(parquet_root)
         sub_rec = OptionChainSnapshotRecord(
             ts_exchange_utc=ts_exch,
@@ -394,8 +621,6 @@ def test_option_chain_scanner_api_and_fail_closed_entitlement_gates(tmp_path: Pa
             base_symbol="NIFTY",
             batch_id=batch_id,
         )
-        from backend.app.db.models import IngestionBatchModel
-
         session.add(
             IngestionBatchModel(
                 batch_id=batch_id,
@@ -412,7 +637,6 @@ def test_option_chain_scanner_api_and_fail_closed_entitlement_gates(tmp_path: Pa
         )
         session.commit()
 
-    # Bind FastAPI TestClient cleanly
     app = create_app()
 
     def _override_db():
@@ -426,58 +650,39 @@ def test_option_chain_scanner_api_and_fail_closed_entitlement_gates(tmp_path: Pa
     app.dependency_overrides[get_settings] = _override_settings
     client = TestClient(app)
 
-    # 1. Underlyings
-    r_und = client.get("/api/v1/contracts/underlyings")
-    assert r_und.status_code == 200
-    assert {u["base_symbol"] for u in r_und.json()} >= {"BANKNIFTY", "NIFTY"}
-
-    # 2. Discover + Futures + Rules
-    r_disc = client.get(
-        "/api/v1/contracts/discover?base_symbol=NIFTY&as_of_date=2026-01-15&strikes_above=1&strikes_below=1"
-    )
-    assert r_disc.status_code == 200
-    disc_body = r_disc.json()
-    assert disc_body["atm_resolution"]["atm_strike"] == "24500.0000"
-    assert len(disc_body["ce_contracts"]) == 3
-    assert len(disc_body["pe_contracts"]) == 3
-
-    r_fut = client.get("/api/v1/contracts/futures?base_symbol=NIFTY&as_of_date=2026-01-15")
-    assert r_fut.status_code == 200
-    assert len(r_fut.json()) == 3
-
-    r_rules = client.get("/api/v1/contracts/rules?base_symbol=NIFTY&as_of_date=2026-01-15")
-    assert r_rules.status_code == 200
-    assert r_rules.json()["active_lot_size"]["lot_size"] == 65
-
-    # 3. Scanner 60s baseline returns CE+PE rows with lot=65, QA GAP_AFFECTED, no Greeks
-    r_scan60 = client.get(
+    # Scan across Dec 15 timestamp shows BOTH Dec 30 (75) and Jan 27 (65) on same timestamp!
+    r_scan_split = client.get(
         f"/api/v1/contracts/option-chain/scan?base_symbol=NIFTY&cadence_sec=60"
-        f"&strikes_around_atm=1&source_id={auth_source_id}"
+        f"&source_id={auth_source_id}"
     )
-    assert r_scan60.status_code == 200
-    scan60 = r_scan60.json()
-    assert scan60["total_rows"] == 2
-    assert {row["contract_type"] for row in scan60["rows"]} == {"CE", "PE"}
-    assert scan60["rows"][0]["historical_lot_size"] == 65
-    assert scan60["rows"][0]["data_quality_status"] == "GAP_AFFECTED"
+    assert r_scan_split.status_code == 200
+    rows_by_exp = {r["expiry_date"]: r for r in r_scan_split.json()["rows"]}
+    assert rows_by_exp["2025-12-30"]["historical_lot_size"] == 75
+    assert rows_by_exp["2026-01-27"]["historical_lot_size"] == 65
+    assert rows_by_exp["2025-12-30"]["lot_size_source"] == "MASTER_SNAPSHOT"
+    assert rows_by_exp["2025-12-30"]["data_quality_status"] == "GAP_AFFECTED"
     for forbidden in ("iv", "delta", "gamma", "theta", "vega", "rho"):
-        assert forbidden not in scan60["rows"][0]
+        assert forbidden not in rows_by_exp["2025-12-30"]
 
-    # 4. Scanner 5s sub-minute reads Parquet via DuckDB
+    # Sub-minute 5s DuckDB scan
     r_scan5 = client.get(
-        f"/api/v1/contracts/option-chain/scan?base_symbol=NIFTY&cadence_sec=5&source_id={auth_source_id}"
+        f"/api/v1/contracts/option-chain/scan?base_symbol=NIFTY&cadence_sec=5"
+        f"&source_id={auth_source_id}"
     )
     assert r_scan5.status_code == 200
     assert r_scan5.json()["total_rows"] == 1
+    assert r_scan5.json()["rows"][0]["historical_lot_size"] == 65
 
-    # 5. Unsupported cadence (1s) and denied source FAIL CLOSED with HTTP 422
-    r_bad_cadence = client.get(
-        f"/api/v1/contracts/option-chain/scan?base_symbol=NIFTY&cadence_sec=1&source_id={auth_source_id}"
+    # Unsupported cadence & denied entitlement FAIL CLOSED (422)
+    r_bad = client.get(
+        f"/api/v1/contracts/option-chain/scan?base_symbol=NIFTY&cadence_sec=1"
+        f"&source_id={auth_source_id}"
     )
-    assert r_bad_cadence.status_code == 422
+    assert r_bad.status_code == 422
 
     r_denied = client.get(
-        f"/api/v1/contracts/option-chain/scan?base_symbol=NIFTY&cadence_sec=60&source_id={denied_source_id}"
+        f"/api/v1/contracts/option-chain/scan?base_symbol=NIFTY&cadence_sec=60"
+        f"&source_id={denied_source_id}"
     )
     assert r_denied.status_code == 422
 

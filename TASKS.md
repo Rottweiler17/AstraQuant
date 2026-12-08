@@ -70,10 +70,9 @@
 
 ## Sprint 3A: NSE F&O Reference Verification & Contract Master Foundation *(Implemented — Stopped for Review)*
 
-- [x] Verify official NSE & SEBI circulars (`NSE/FAOP/64625`, `NSE/FAOP/67372`, `NSE/FAOP/70616`, `NSE/FAOP/64506`, `NSE/FAOP/68589`/`68685`/`68747`, `NSE/FAOP/67135`, `NSE/FAOP/55756`, `NEATFO` `contract.txt`, `SEBI/HO/MRD/TPD/P/CIR/2024/132`) and record explicit `UNVERIFIED` historical gaps + pending Sprint 3B rate sources in `docs/REFERENCE_REGISTER.md`
-- [x] Extend Pydantic v2 domain contracts (`backend/app/domain/contracts.py`, `enums.py`) for underlyings, specs, lot/tick/strike rules, expiry calendars, futures roles, separated `CE`/`PE` options, linkages, discovery, and capability-gated option-chain scanner
-- [x] Add Alembic migration `20261208_0006` (`tick_size_history`, `contract_specifications`, `expiry_calendar`, `strike_schemes`, `futures_options_links`, plus provenance columns) verified across SQLite roundtrip and live PostgreSQL/TimescaleDB
-- [x] Implement `ContractMasterIngestionService` (`NEATFO` `NSETEST` filtering, path-traversal guard, immutable historical snapshots), `ContractDiscoveryService` (`CURRENT`/`NEXT`/`EXPIRED` futures, holiday expiry adjustment, strict master-only `ATM ± N`), and `OptionChainScannerService`
+- [x] Verify official NSE & SEBI circulars (`NSE/FAOP/64625`, `NSE/FAOP/67372`, `NSE/FAOP/70616`, `NSE/FAOP/64506`, `NSE/FAOP/68589`/`68685`/`68747`, `NSE/FAOP/67135`, `NSE/FAOP/55756`, `NEATFO` core fields `0..9`, `SEBI/HO/MRD/TPD/P/CIR/2024/132`) and record explicit `UNVERIFIED` historical gaps & deferred Sprint 3B rate sources in `docs/REFERENCE_REGISTER.md`
+- [x] Extend Pydantic v2 domain contracts (`backend/app/domain/contracts.py`, `enums.py`) and Alembic migrations `20261208_0006` + `20261208_0007` (contract-specific lot transitions, `monthly_index_tick_determinations`, tick/spec/expiry/strike/linkage tables) verified across SQLite roundtrip and live PostgreSQL/TimescaleDB
+- [x] Implement Sprint 3A review corrections: contract-specific `NSE/FAOP/70616` lot resolution prioritizing verified `instrument_snapshots`, fail-closed `exchange_sessions` holiday validation, `UNVERIFIED` historical strike provenance post-`55756`, monthly `NSE/FAOP/67135` `FUTIDX` tick determinations, and honest `UNVERIFIED` trailing-field `NEATFO` core parser validation
 - [x] Add read-only `/api/v1/contracts/*` FastAPI endpoints and `/contracts` Next.js/TypeScript panel backed strictly by live APIs
 - [ ] **GATE:** Principal Architect Sprint 3A sign-off & Sprint 3B authorization.
 
