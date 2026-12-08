@@ -10,6 +10,7 @@ from alembic import command
 from alembic.config import Config
 from fastapi.testclient import TestClient
 from sqlalchemy import create_engine, select
+from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import Session
 
 from backend.app.core.config import get_settings
@@ -1303,4 +1304,263 @@ def test_app_restart_reconciles_orphaned_batch_without_deleting_committed_data(
         assert rec2.committed_file_count == 1
         assert rec2.missing_committed_files == []
         assert store.resolve_safe_path(committed_rel).read_bytes() == committed_bytes
+    engine.dispose()
+
+
+# ---------------------------------------------------------------------------
+# 6. Ambiguous Commit Outcome Safety (Tests A, B, C)
+# ---------------------------------------------------------------------------
+
+
+def test_ambiguous_commit_ack_lost_preserves_committed_parquet_and_data_health(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Test A: Server commit succeeded before lost ack -> keep COMMITTED Parquet files."""
+    db_url, parquet_dir = _setup_migrated_db(tmp_path, monkeypatch, "ack_lost_committed")
+    engine = create_engine(db_url)
+    store = ParquetArchiveStore(parquet_dir)
+
+    base_l3 = build_synthetic_l3_fixture()
+    src_id = base_l3.capability_profile.source_id
+    sym = "NSE:FUTURE:NIFTY:2026-12-31"
+    t0 = datetime(2026, 12, 7, 4, 0, tzinfo=UTC)
+    events = [
+        L3OrderEventRecord(
+            ts_exchange_utc=t0,
+            sequence_number=1,
+            canonical_symbol=sym,
+            event_type="NEW",
+            side="BUY",
+            price=24100.0,
+            qty=75,
+            order_id="ACK-LOST-1",
+            source_id=src_id,
+        ),
+        L3OrderEventRecord(
+            ts_exchange_utc=t0 + timedelta(days=1),
+            sequence_number=2,
+            canonical_symbol=sym,
+            event_type="TRADE",
+            side="BUY",
+            price=24120.0,
+            qty=75,
+            order_id="ACK-LOST-2",
+            source_id=src_id,
+        ),
+    ]
+    adapter = SyntheticMarketDataAdapter(
+        provider_name=base_l3.provider_name,
+        profile=base_l3.capability_profile,
+        entitlement=base_l3.entitlement,
+        l3_events=events,
+    )
+
+    with Session(engine) as session:
+        pipeline = IngestionPipeline(session=session, parquet_store=store)
+        pipeline.register_source_and_entitlement(adapter=adapter, entitlement=base_l3.entitlement)
+        session.commit()
+
+        orig_commit = session.commit
+
+        def _commit_then_lose_ack() -> None:
+            orig_commit()
+            raise ConnectionError("Ambiguous outcome: commit acknowledgement lost")
+
+        with monkeypatch.context() as mp:
+            mp.setattr(session, "commit", _commit_then_lose_ack)
+            with pytest.raises(ConnectionError, match="commit acknowledgement lost"):
+                pipeline.ingest_adapter(
+                    adapter=adapter, as_of_date=date(2026, 12, 8), batch_seed="ack_lost"
+                )
+
+    with Session(engine) as verify_session:
+        batches = verify_session.execute(select(IngestionBatchModel)).scalars().all()
+        assert len(batches) == 1
+        batch = batches[0]
+        assert batch.publication_status == "COMMITTED"
+        assert len(batch.file_manifest) == 2
+        for entry in batch.file_manifest:
+            assert store.resolve_safe_path(entry["relative_path"]).exists()
+
+        duck = DuckDBQueryEngine(store, session=verify_session)
+        rows = duck.query_dataset_preview(
+            dataset_type=DatasetType.L3_ORDERBOOK_EVENTS,
+            profile=base_l3.capability_profile,
+            source_id=src_id,
+        )
+        assert [r["order_id"] for r in rows] == ["ACK-LOST-1", "ACK-LOST-2"]
+
+    with TestClient(create_app()) as client:
+        health = client.get("/api/v1/data-health").json()
+        assert health["status"] == "ok"
+        assert health["missing_committed_file_count"] == 0
+        assert health["orphaned_batch_count"] == 0
+    engine.dispose()
+
+
+def test_confirmed_commit_failure_and_rollback_cleans_only_failed_batch_files(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Test B: Confirmed failed commit removes failed files while keeping existing batches."""
+    db_url, parquet_dir = _setup_migrated_db(tmp_path, monkeypatch, "confirmed_rollback")
+    engine = create_engine(db_url)
+    store = ParquetArchiveStore(parquet_dir)
+
+    base_l3 = build_synthetic_l3_fixture()
+    src_id = base_l3.capability_profile.source_id
+    sym = "NSE:FUTURE:NIFTY:2026-12-31"
+    t0 = datetime(2026, 12, 7, 4, 0, tzinfo=UTC)
+
+    ok_adapter = SyntheticMarketDataAdapter(
+        provider_name=base_l3.provider_name,
+        profile=base_l3.capability_profile,
+        entitlement=base_l3.entitlement,
+        l3_events=[
+            L3OrderEventRecord(
+                ts_exchange_utc=t0,
+                sequence_number=1,
+                canonical_symbol=sym,
+                event_type="NEW",
+                side="BUY",
+                price=24100.0,
+                qty=75,
+                order_id="EXISTING-OK",
+                source_id=src_id,
+            )
+        ],
+    )
+    fail_adapter = SyntheticMarketDataAdapter(
+        provider_name=base_l3.provider_name,
+        profile=base_l3.capability_profile,
+        entitlement=base_l3.entitlement,
+        l3_events=[
+            L3OrderEventRecord(
+                ts_exchange_utc=t0 + timedelta(days=1),
+                sequence_number=10,
+                canonical_symbol=sym,
+                event_type="NEW",
+                side="SELL",
+                price=24200.0,
+                qty=75,
+                order_id="FAILED-BATCH",
+                source_id=src_id,
+            )
+        ],
+    )
+
+    with Session(engine) as session:
+        pipeline = IngestionPipeline(session=session, parquet_store=store)
+        pipeline.register_source_and_entitlement(
+            adapter=ok_adapter, entitlement=base_l3.entitlement
+        )
+        res_ok = pipeline.ingest_adapter(
+            adapter=ok_adapter, as_of_date=date(2026, 12, 8), batch_seed="existing_ok"
+        )
+        ok_path = store.resolve_safe_path(res_ok[0].file_manifest[0]["relative_path"])
+
+        def _fail_without_committing() -> None:
+            raise OperationalError("COMMIT", {}, Exception("Rollback on PG server"))
+
+        with monkeypatch.context() as mp:
+            mp.setattr(session, "commit", _fail_without_committing)
+            with pytest.raises(OperationalError):
+                pipeline.ingest_adapter(
+                    adapter=fail_adapter, as_of_date=date(2026, 12, 8), batch_seed="failed_clean"
+                )
+
+    with Session(engine) as verify_session:
+        batches = verify_session.execute(select(IngestionBatchModel)).scalars().all()
+        assert len(batches) == 1
+        assert batches[0].batch_id == res_ok[0].batch_id
+        assert ok_path.exists()
+        # Confirmed rollback cleaned up the failed batch's promoted file
+        active_files = store.list_active_parquet_files()
+        assert len(active_files) == 1
+        assert active_files[0][1] == ok_path.resolve()
+        rows = DuckDBQueryEngine(store, session=verify_session).query_dataset_preview(
+            dataset_type=DatasetType.L3_ORDERBOOK_EVENTS,
+            profile=base_l3.capability_profile,
+            source_id=src_id,
+        )
+        assert [r["order_id"] for r in rows] == ["EXISTING-OK"]
+    engine.dispose()
+
+
+def test_db_unavailable_during_commit_verification_preserves_and_reconciles_later(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Test C: DB unavailable on verify -> leave files on disk (hidden), reconcile on restart."""
+    db_url, parquet_dir = _setup_migrated_db(tmp_path, monkeypatch, "verify_unavailable")
+    engine = create_engine(db_url)
+    store = ParquetArchiveStore(parquet_dir)
+
+    base_l3 = build_synthetic_l3_fixture()
+    src_id = base_l3.capability_profile.source_id
+    sym = "NSE:FUTURE:NIFTY:2026-12-31"
+    t0 = datetime(2026, 12, 7, 4, 0, tzinfo=UTC)
+
+    adapter = SyntheticMarketDataAdapter(
+        provider_name=base_l3.provider_name,
+        profile=base_l3.capability_profile,
+        entitlement=base_l3.entitlement,
+        l3_events=[
+            L3OrderEventRecord(
+                ts_exchange_utc=t0,
+                sequence_number=50,
+                canonical_symbol=sym,
+                event_type="NEW",
+                side="BUY",
+                price=24300.0,
+                qty=75,
+                order_id="AMBIG-50",
+                source_id=src_id,
+            )
+        ],
+    )
+
+    with Session(engine) as session:
+        pipeline = IngestionPipeline(session=session, parquet_store=store)
+        pipeline.register_source_and_entitlement(adapter=adapter, entitlement=base_l3.entitlement)
+        session.commit()
+
+        def _commit_drop() -> None:
+            raise OperationalError("COMMIT", {}, Exception("Network partition during commit"))
+
+        def _db_unreachable() -> Session:
+            raise OperationalError("CONNECT", {}, Exception("Database unreachable"))
+
+        with monkeypatch.context() as mp:
+            mp.setattr(session, "commit", _commit_drop)
+            mp.setattr(pipeline, "_open_verification_session", _db_unreachable)
+            with pytest.raises(OperationalError):
+                pipeline.ingest_adapter(
+                    adapter=adapter, as_of_date=date(2026, 12, 8), batch_seed="ambig_unreach"
+                )
+
+    # 1. File is preserved on disk (never prematurely deleted), yet NOT exposed via DuckDB
+    active_after_err = store.list_active_parquet_files()
+    assert len(active_after_err) == 1
+    preserved_rel = active_after_err[0][2]
+
+    with Session(engine) as check_session:
+        duck = DuckDBQueryEngine(store, session=check_session)
+        summary = {s["dataset_type"]: s for s in duck.summarize_all_datasets()}
+        assert summary["l3_orderbook_events"]["row_count"] == 0
+        assert (
+            duck.query_dataset_preview(
+                dataset_type=DatasetType.L3_ORDERBOOK_EVENTS,
+                profile=base_l3.capability_profile,
+                source_id=src_id,
+            )
+            == []
+        )
+
+    # 2. Startup reconciliation identifies & quarantines the uncommitted preserved file cleanly
+    with TestClient(create_app()) as client:
+        assert not store.resolve_safe_path(preserved_rel).exists()
+        assert store.resolve_safe_path("_quarantine", preserved_rel).exists()
+        health = client.get("/api/v1/data-health").json()
+        assert health["orphaned_batch_count"] == 1
+        assert health["orphaned_files"][0]["status"] == "QUARANTINED_ORPHAN"
+        assert any(ev["event_type"] == "ORPHANED_BATCH" for ev in health["quality_events"])
     engine.dispose()

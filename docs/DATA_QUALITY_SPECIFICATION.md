@@ -39,7 +39,8 @@ Data-quality checks operate independently per **logical stream** so interleaved 
 
 ---
 
-## 4. Batch Checksums
+## 4. Batch Checksums & Ambiguous Commit Recovery
 
 - PostgreSQL batches compute deterministic `SHA-256` digests over canonically serialized JSON records (`compute_sha256_bytes`).
 - Parquet batches compute per-partition file `SHA-256` digests and a deterministic aggregate `SHA-256` over the sorted `file_manifest`.
+- On commit exceptions (`IngestionPipeline.ingest_adapter()`), fresh-session verification distinguishes confirmed server commits (preserving Parquet files) from confirmed rollbacks (cleaning only failed unreferenced files) and unreachable-DB ambiguous outcomes (preserving files outside DuckDB visibility until `reconcile_orphaned_parquet_batches` quarantines any uncommitted orphans and logs an `ORPHANED_BATCH` QA audit event).

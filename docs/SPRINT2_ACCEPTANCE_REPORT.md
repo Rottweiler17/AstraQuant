@@ -17,7 +17,7 @@
 | Stream-isolated Data-Quality framework + SHA-256 + per-record flags | `backend/app/ingestion/qa.py` | Verified (interleaved multi-symbol, `dataset_type` persisted, crossed, stale, duplicates) |
 | Provider entitlement enforcement (storage & display gates + mismatch/expiry) | `backend/app/domain/capabilities.py`, `pipeline.py`, `market_data.py`, `capabilities.py` | Verified (negative rejection tests + HTTP 422 checks) |
 | Stream-scoped sequence-gap invalidation & explicit resynchronization lifecycle | `backend/app/ingestion/pipeline.py`, `capabilities.py`, `market_data.py` | Verified (`L1` vs `L3` stream isolation, clean batch does not auto-recover, full audit history preserved) |
-| Exchange-sequence-preserving Parquet ordering, atomic multi-date batch writes, & committed-manifest visibility | `backend/app/storage/parquet_store.py`, `duckdb_engine.py`, `pipeline.py`, `main.py`, migration `0005` | Verified (`publication_status='COMMITTED'` gate, zero directory globs, PG rollback cleanup, startup `_quarantine/` orphan reconciliation, Data Health alerts) |
+| Exchange-sequence-preserving Parquet ordering, atomic multi-date batch writes, & committed-manifest visibility | `backend/app/storage/parquet_store.py`, `duckdb_engine.py`, `pipeline.py`, `main.py`, migration `0005` | Verified (`publication_status='COMMITTED'` gate, zero directory globs, fresh-session ambiguous commit verification & rollback/unreachable-DB recovery, startup `_quarantine/` reconciliation, Data Health alerts) |
 | Next.js App Router + strict TS + Tailwind (`Data Health`, `Capabilities`, `Instruments`) | `frontend/src/` | Verified (`tsc --noEmit`, `eslint .`, `vitest run` `6/6`, `next build` `7/7` static routes) |
 
 ---
@@ -25,7 +25,7 @@
 ## 2. Observed Verification Results (Post Final Correction)
 
 - **Backend:**
-  - `uv run pytest -q` -> `51 passed, 1 warning in 7.91s` (`0` failed, `0` skipped)
+  - `uv run pytest -q` -> `54 passed, 1 warning in 21.34s` (`0` failed, `0` skipped; includes ambiguous commit Tests A, B, and C)
   - `uv run ruff check .` -> `All checks passed!`
   - `uv run mypy backend` -> `Success: no issues found in 41 source files`
   - `uv run alembic upgrade head` / `current` (live `astraquant_timescaledb`, `5433 -> 5432`) -> `20261208_0005 (head)`

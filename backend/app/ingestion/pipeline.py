@@ -2,6 +2,7 @@
 
 import contextlib
 import json
+import logging
 from dataclasses import dataclass
 from datetime import UTC, date, datetime
 from pathlib import Path
@@ -11,6 +12,8 @@ from uuid import UUID, uuid5
 import polars as pl
 from sqlalchemy import select
 from sqlalchemy.dialects import postgresql, sqlite
+from sqlalchemy.engine import Engine
+from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 
 from backend.app.core.exceptions import CapabilityError, ImmutableBatchConflictError
@@ -62,6 +65,7 @@ from backend.app.storage.parquet_store import (
 )
 
 _RESYNC_NS = UUID("6ba7b810-9dad-11d1-80b4-00c04fd430c8")
+logger = logging.getLogger(__name__)
 
 
 @dataclass(frozen=True)
@@ -454,7 +458,7 @@ class IngestionPipeline:
                     effective_to=entitlement.effective_to,
                 )
             )
-        self._session.flush()
+        self._session.commit()
 
     def _resolve_entitlement(
         self, source_id: UUID, explicit_entitlement: ProviderEntitlement | None
@@ -548,6 +552,77 @@ class IngestionPipeline:
                 )
         self._session.flush()
 
+    def _open_verification_session(self) -> Session:
+        """Open a fresh Session bound to the underlying Engine for commit verification."""
+        bind = self._session.get_bind()
+        if isinstance(bind, Engine):
+            return Session(bind)
+        return Session(bind.engine)
+
+    def _reconcile_failed_commit_outcome(
+        self, newly_promoted_by_batch: dict[UUID, list[Path]]
+    ) -> None:
+        """Verify server commit state on a fresh connection before removing promoted files."""
+        if not newly_promoted_by_batch:
+            return
+        try:
+            verify_session = self._open_verification_session()
+        except (SQLAlchemyError, OSError) as exc:
+            logger.warning(
+                "Commit outcome verification unavailable; preserving promoted Parquet files for "
+                "startup reconciliation",
+                extra={"error": str(exc), "batches": [str(b) for b in newly_promoted_by_batch]},
+            )
+            return
+
+        try:
+            with verify_session:
+                committed_rows = verify_session.execute(
+                    select(
+                        IngestionBatchModel.batch_id,
+                        IngestionBatchModel.file_manifest,
+                    ).where(
+                        IngestionBatchModel.storage_backend == "PARQUET",
+                        IngestionBatchModel.publication_status == "COMMITTED",
+                    )
+                ).all()
+                committed_batch_ids: set[UUID] = {row[0] for row in committed_rows}
+                committed_rel_paths: set[str] = set()
+                for _bid, manifest in committed_rows:
+                    if not isinstance(manifest, list):
+                        continue
+                    for entry in manifest:
+                        if isinstance(entry, dict) and entry.get("relative_path"):
+                            committed_rel_paths.add(str(entry["relative_path"]))
+
+                for batch_id, paths in newly_promoted_by_batch.items():
+                    if batch_id in committed_batch_ids:
+                        logger.warning(
+                            "Commit confirmed on server after exception; preserving committed "
+                            "Parquet files",
+                            extra={"batch_id": str(batch_id), "file_count": len(paths)},
+                        )
+                        continue
+                    for path in paths:
+                        try:
+                            rel = (
+                                path.resolve()
+                                .relative_to(self._parquet_store.root_dir)
+                                .as_posix()
+                            )
+                        except ValueError:
+                            rel = ""
+                        if rel and rel in committed_rel_paths:
+                            continue
+                        with contextlib.suppress(OSError):
+                            path.unlink(missing_ok=True)
+        except (SQLAlchemyError, OSError) as exc:
+            logger.warning(
+                "Commit outcome query failed; preserving promoted Parquet files for startup "
+                "reconciliation",
+                extra={"error": str(exc), "batches": [str(b) for b in newly_promoted_by_batch]},
+            )
+
     def ingest_adapter(
         self,
         *,
@@ -567,25 +642,21 @@ class IngestionPipeline:
         check_date = as_of_date or datetime.now(UTC).date()
         resolved_entitlement.require_storage_allowed(check_date, source_id=profile.source_id)
 
-        newly_promoted_parquet: list[Path] = []
-        in_commit = False
+        newly_promoted_by_batch: dict[UUID, list[Path]] = {}
         try:
-            with self._session.begin_nested():
-                results = self._execute_ingest_stages(
-                    adapter=adapter,
-                    venue=venue,
-                    base_symbol=base_symbol,
-                    batch_seed=batch_seed,
-                    newly_promoted_parquet=newly_promoted_parquet,
-                )
-            in_commit = True
+            results = self._execute_ingest_stages(
+                adapter=adapter,
+                venue=venue,
+                base_symbol=base_symbol,
+                batch_seed=batch_seed,
+                newly_promoted_by_batch=newly_promoted_by_batch,
+            )
             self._session.commit()
         except Exception:
-            if in_commit and self._session.in_transaction():
-                self._session.rollback()
-            for promoted_path in newly_promoted_parquet:
-                with contextlib.suppress(OSError):
-                    promoted_path.unlink(missing_ok=True)
+            if self._session.in_transaction():
+                with contextlib.suppress(SQLAlchemyError):
+                    self._session.rollback()
+            self._reconcile_failed_commit_outcome(newly_promoted_by_batch)
             raise
         return results
 
@@ -596,7 +667,7 @@ class IngestionPipeline:
         venue: str,
         base_symbol: str,
         batch_seed: str,
-        newly_promoted_parquet: list[Path],
+        newly_promoted_by_batch: dict[UUID, list[Path]],
     ) -> list[BatchIngestResult]:
         profile = adapter.capability_profile
         results: list[BatchIngestResult] = []
@@ -756,7 +827,10 @@ class IngestionPipeline:
                 write_res = self._parquet_store.write_option_chain_subminute(
                     records=pq_rows, venue=venue, base_symbol=base_symbol, batch_id=batch_id
                 )
-                newly_promoted_parquet.extend(write_res.newly_promoted_paths)
+                if write_res.newly_promoted_paths:
+                    newly_promoted_by_batch.setdefault(batch_id, []).extend(
+                        write_res.newly_promoted_paths
+                    )
                 manifest = write_res.to_manifest_list()
                 self._record_batch_and_issues(
                     batch_id=batch_id,
@@ -794,7 +868,10 @@ class IngestionPipeline:
                     batch_id=batch_id,
                     record_flags=qa.per_record_flags,
                 )
-                newly_promoted_parquet.extend(write_res.newly_promoted_paths)
+                if write_res.newly_promoted_paths:
+                    newly_promoted_by_batch.setdefault(batch_id, []).extend(
+                        write_res.newly_promoted_paths
+                    )
                 manifest = write_res.to_manifest_list()
                 self._record_batch_and_issues(
                     batch_id=batch_id,
@@ -832,7 +909,10 @@ class IngestionPipeline:
                     batch_id=batch_id,
                     record_flags=qa.per_record_flags,
                 )
-                newly_promoted_parquet.extend(write_res.newly_promoted_paths)
+                if write_res.newly_promoted_paths:
+                    newly_promoted_by_batch.setdefault(batch_id, []).extend(
+                        write_res.newly_promoted_paths
+                    )
                 manifest = write_res.to_manifest_list()
                 self._record_batch_and_issues(
                     batch_id=batch_id,
@@ -870,7 +950,10 @@ class IngestionPipeline:
                     batch_id=batch_id,
                     record_flags=qa.per_record_flags,
                 )
-                newly_promoted_parquet.extend(write_res.newly_promoted_paths)
+                if write_res.newly_promoted_paths:
+                    newly_promoted_by_batch.setdefault(batch_id, []).extend(
+                        write_res.newly_promoted_paths
+                    )
                 manifest = write_res.to_manifest_list()
                 self._record_batch_and_issues(
                     batch_id=batch_id,
@@ -908,7 +991,10 @@ class IngestionPipeline:
                     batch_id=batch_id,
                     record_flags=qa.per_record_flags,
                 )
-                newly_promoted_parquet.extend(write_res.newly_promoted_paths)
+                if write_res.newly_promoted_paths:
+                    newly_promoted_by_batch.setdefault(batch_id, []).extend(
+                        write_res.newly_promoted_paths
+                    )
                 manifest = write_res.to_manifest_list()
                 self._record_batch_and_issues(
                     batch_id=batch_id,

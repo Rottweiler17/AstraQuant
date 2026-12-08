@@ -43,7 +43,11 @@ Partition path format beneath `ASTRAQUANT_PARQUET_ROOT_DIR`:
 
 1. **Committed-Batch Visibility (`ingestion_batches.publication_status`):**
    - Parquet batches transition through an auditable commit lifecycle (`STAGED`, `COMMITTED`, `ROLLED_BACK`, `ORPHANED`).
-   - Inside `IngestionPipeline.ingest_adapter()`, PostgreSQL records (`ingestion_batches` with `publication_status = 'COMMITTED'` and full `file_manifest`) commit inside a single database transaction. If the commit or any DB write fails, PostgreSQL rolls back and any files newly promoted by that call are unlinked immediately without touching pre-existing committed data.
+   - Inside `IngestionPipeline.ingest_adapter()`, PostgreSQL records (`ingestion_batches` with `publication_status = 'COMMITTED'` and full `file_manifest`) commit inside a single database transaction.
+   - **Ambiguous Commit Outcome Handling:** If `session.commit()` raises (for example due to a lost server acknowledgement or network drop), `ingest_adapter()` **never blindly deletes newly promoted Parquet files**. When appropriate, it rolls back the local uncommitted SQLAlchemy transaction and opens a **fresh independent database session** to verify the authoritative server commit state:
+     - If the fresh session confirms `publication_status == 'COMMITTED'`, every referenced Parquet file is preserved intact.
+     - If the fresh session confirms the batch did NOT commit, only unreferenced files newly promoted by that failed attempt are removed (never touching files referenced by any committed manifest).
+     - If PostgreSQL is unavailable or commit state remains ambiguous, promoted Parquet files are left in place on disk (hidden from DuckDB queries) for startup reconciliation (`reconcile_orphaned_parquet_batches`) to identify and quarantine if uncommitted.
 2. **No Directory Globs in DuckDB (`DuckDBQueryEngine`):**
    - `DuckDBQueryEngine` NEVER discovers Parquet files via directory globs (`**/*.parquet`). Instead it resolves the exact explicit `relative_path` list from `ingestion_batches` rows where `storage_backend = 'PARQUET'` and `publication_status = 'COMMITTED'` (or explicitly injected `published_batches` in pure unit tests), validates every path via `resolve_safe_path()`, and passes `[committed_files]` into parameterized `read_parquet($1, hive_partitioning=true)`.
    - Rolled-back transactions or crashed writes whose files exist on disk without a `COMMITTED` manifest row are therefore never queryable.
