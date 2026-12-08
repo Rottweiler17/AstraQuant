@@ -10,7 +10,10 @@ from backend.app.storage.parquet_store import DatasetType, ParquetArchiveStore
 
 
 def _validate_dataset_capability(
-    profile: DataCapabilityProfile, dataset_type: DatasetType
+    profile: DataCapabilityProfile,
+    dataset_type: DatasetType,
+    *,
+    cadence_sec: int | None = None,
 ) -> None:
     """Enforce fail-closed capability checks before scanning Parquet datasets."""
     if dataset_type == DatasetType.TICK_TRADES:
@@ -22,7 +25,7 @@ def _validate_dataset_capability(
     elif dataset_type == DatasetType.L3_ORDERBOOK_EVENTS:
         profile.require(FeatureCapability.L3_ORDER_EVENT_REPLAY)
     elif dataset_type == DatasetType.OPTION_CHAIN_SUBMINUTE:
-        profile.require_option_chain()
+        profile.require_option_chain(cadence_sec=cadence_sec)
 
 
 class DuckDBQueryEngine:
@@ -79,10 +82,11 @@ class DuckDBQueryEngine:
         profile: DataCapabilityProfile,
         source_id: UUID | None = None,
         canonical_symbol: str | None = None,
+        cadence_sec: int | None = None,
         limit: int = 50,
     ) -> list[dict[str, Any]]:
         """Query a bounded preview of a Parquet dataset after capability validation."""
-        _validate_dataset_capability(profile, dataset_type)
+        _validate_dataset_capability(profile, dataset_type, cadence_sec=cadence_sec)
         bounded_limit = max(1, min(limit, 500))
         glob_path = self._glob_for(dataset_type)
         if glob_path is None:
@@ -99,6 +103,17 @@ class DuckDBQueryEngine:
             clauses.append(f"canonical_symbol = ${idx}")
             params.append(canonical_symbol)
             idx += 1
+        if dataset_type == DatasetType.OPTION_CHAIN_SUBMINUTE:
+            if cadence_sec is not None:
+                clauses.append(f"cadence_sec = ${idx}")
+                params.append(cadence_sec)
+                idx += 1
+            else:
+                allowed = list(profile.supported_option_chain_cadences_sec)
+                placeholders = ", ".join(f"${idx + i}" for i in range(len(allowed)))
+                clauses.append(f"cadence_sec IN ({placeholders})")
+                params.extend(allowed)
+                idx += len(allowed)
 
         where_sql = f"WHERE {' AND '.join(clauses)}" if clauses else ""
         if dataset_type == DatasetType.L3_ORDERBOOK_EVENTS:
@@ -191,6 +206,12 @@ class DuckDBQueryEngine:
             clauses.append(f"cadence_sec = ${idx}")
             params.append(cadence_sec)
             idx += 1
+        elif profile is not None:
+            allowed = list(profile.supported_option_chain_cadences_sec)
+            placeholders = ", ".join(f"${idx + i}" for i in range(len(allowed)))
+            clauses.append(f"cadence_sec IN ({placeholders})")
+            params.extend(allowed)
+            idx += len(allowed)
         if source_id is not None:
             clauses.append(f"source_id = ${idx}")
             params.append(str(source_id))

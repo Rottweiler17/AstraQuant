@@ -1,6 +1,11 @@
 # AstraQuant — Implementation Roadmap
 
-**Status:** Sprint 0 & Sprint 1 Approved — Sprint 2 Implemented & Awaiting Principal Architect Acceptance  
+**Status:**
+- **Sprint 0:** Approved.
+- **Sprint 1:** Approved.
+- **Sprint 2:** Implemented, awaiting Principal Architect sign-off.
+- **Sprint 3:** Not authorized.
+
 **Authoritative Architecture:** [MASTER_ARCHITECTURE.md](MASTER_ARCHITECTURE.md)  
 **Guiding Principle:** Build cleanly in strictly bounded vertical slices. Never implement UI, unverified provider integrations, order-flow math, strategies, or ML ahead of verified contracts, capability guards, and tests.
 

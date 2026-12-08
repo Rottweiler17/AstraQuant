@@ -18,6 +18,7 @@ from backend.app.db.models import (
     DataCapabilityProfileModel,
     DataQualityEventModel,
     InstrumentModel,
+    ProviderEntitlementModel,
 )
 from backend.app.domain import (
     AggressorClassification,
@@ -448,15 +449,252 @@ def test_option_chain_capability_not_inferred_from_tier_and_enforces_cadence(
     assert revoked_resp.status_code == 422
     assert "REVOKED" in revoked_resp.json()["message"]
 
-    # Also test DuckDBQueryEngine OPTION_CHAIN_SUBMINUTE fail-closed check
-    duck = DuckDBQueryEngine(store)
+    assert (
+        client.get(
+            "/api/v1/market-data/option-chain",
+            params={"source_id": str(src_id), "cadence_sec": 10},
+        ).status_code
+        == 422
+    )
+
+    # Restore VERIFIED for direct preview helper verification
     with pytest.raises(CapabilityError):
-        duck.query_dataset_preview(
+        DuckDBQueryEngine(store).query_dataset_preview(
             dataset_type=DatasetType.OPTION_CHAIN_SUBMINUTE,
             profile=l3_no_optchain,
         )
     with pytest.raises(CapabilityError):
-        duck.query_option_chain_subminute(cadence_sec=10, profile=restricted_profile)
+        DuckDBQueryEngine(store).query_option_chain_subminute(
+            cadence_sec=10, profile=restricted_profile
+        )
+    engine.dispose()
+
+
+def test_option_chain_parquet_preview_enforces_cadence_verification_and_display(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Parquet preview filters/enforces supported option-chain cadences, verification & display."""
+    from backend.app.ingestion import (
+        build_synthetic_l1_bbo_only_fixture,
+        build_synthetic_l1_trades_fixture,
+        build_synthetic_l2_fixture,
+        seed_synthetic_workspace,
+    )
+
+    db_url, parquet_dir = _setup_migrated_db(tmp_path, monkeypatch, "optchain_pq_preview")
+    engine = create_engine(db_url)
+    store = ParquetArchiveStore(parquet_dir)
+
+    with Session(engine) as session:
+        seed_synthetic_workspace(session=session, parquet_store=store)
+
+    ohlcv_fx = build_synthetic_ohlcv_fixture()
+    src_id = ohlcv_fx.capability_profile.source_id
+    sample_10s = [r for r in ohlcv_fx.load_option_chain() if r.cadence_sec == 10][0]
+    row_5s = OptionChainSnapshotRecord(
+        instrument_id=sample_10s.instrument_id,
+        underlying_id=sample_10s.underlying_id,
+        canonical_symbol=sample_10s.canonical_symbol,
+        source_id=src_id,
+        cadence_sec=5,
+        expiry_date=sample_10s.expiry_date,
+        strike_price=sample_10s.strike_price,
+        contract_type=sample_10s.contract_type,
+        ts_exchange_utc=sample_10s.ts_exchange_utc,
+        underlying_spot=sample_10s.underlying_spot,
+        greeks_inferred=False,
+        calculation_version="RAW_SNAPSHOT_ONLY",
+    )
+    # Historical 5s records exist on disk alongside seeded 10s records
+    store.write_option_chain_subminute(
+        records=[row_5s], venue="NSE", base_symbol="NIFTY", batch_id=uuid4()
+    )
+
+    client = TestClient(create_app())
+
+    # 1. Profile supports 10s and 60s -> only those cadences allowed; 5s & 300s rejected
+    with Session(engine) as session:
+        prof = session.execute(
+            select(DataCapabilityProfileModel).where(
+                DataCapabilityProfileModel.source_id == src_id
+            )
+        ).scalar_one()
+        prof.supported_option_chain_cadences_sec = [10, 60]
+        session.commit()
+
+    unfiltered = client.get(
+        f"/api/v1/market-data/datasets/{src_id}/preview",
+        params={"dataset_type": "option_chain_subminute"},
+    )
+    assert unfiltered.status_code == 200
+    assert unfiltered.json()["row_count"] == 8
+    assert {r["cadence_sec"] for r in unfiltered.json()["rows"]} == {10}
+
+    assert (
+        client.get(
+            f"/api/v1/market-data/datasets/{src_id}/preview",
+            params={"dataset_type": "option_chain_subminute", "cadence_sec": 10},
+        ).status_code
+        == 200
+    )
+    assert (
+        client.get(
+            f"/api/v1/market-data/datasets/{src_id}/preview",
+            params={"dataset_type": "option_chain_subminute", "cadence_sec": 60},
+        ).status_code
+        == 200
+    )
+    assert (
+        client.get(
+            f"/api/v1/market-data/datasets/{src_id}/preview",
+            params={"dataset_type": "option_chain_subminute", "cadence_sec": 5},
+        ).status_code
+        == 422
+    )
+    assert (
+        client.get(
+            f"/api/v1/market-data/datasets/{src_id}/preview",
+            params={"dataset_type": "option_chain_subminute", "cadence_sec": 300},
+        ).status_code
+        == 422
+    )
+
+    # Existing OHLCV, L1, L2, and L3 previews/reads continue working
+    assert client.get("/api/v1/market-data/ohlcv").status_code == 200
+    bbo_id = build_synthetic_l1_bbo_only_fixture().capability_profile.source_id
+    l1t_id = build_synthetic_l1_trades_fixture().capability_profile.source_id
+    l2_id = build_synthetic_l2_fixture().capability_profile.source_id
+    l3_id = build_synthetic_l3_fixture().capability_profile.source_id
+    assert (
+        client.get(
+            f"/api/v1/market-data/datasets/{bbo_id}/preview",
+            params={"dataset_type": "bbo_quotes"},
+        ).status_code
+        == 200
+    )
+    assert (
+        client.get(
+            f"/api/v1/market-data/datasets/{l1t_id}/preview",
+            params={"dataset_type": "tick_trades"},
+        ).status_code
+        == 200
+    )
+    assert (
+        client.get(
+            f"/api/v1/market-data/datasets/{l2_id}/preview",
+            params={"dataset_type": "l2_orderbook_snapshots"},
+        ).status_code
+        == 200
+    )
+    assert (
+        client.get(
+            f"/api/v1/market-data/datasets/{l3_id}/preview",
+            params={"dataset_type": "l3_orderbook_events"},
+        ).status_code
+        == 200
+    )
+
+    # 2. Profile supports 60s and 300s -> stored 10s records MUST NOT be returned
+    with Session(engine) as session:
+        prof = session.execute(
+            select(DataCapabilityProfileModel).where(
+                DataCapabilityProfileModel.source_id == src_id
+            )
+        ).scalar_one()
+        prof.supported_option_chain_cadences_sec = [60, 300]
+        session.commit()
+
+    filtered_empty = client.get(
+        f"/api/v1/market-data/datasets/{src_id}/preview",
+        params={"dataset_type": "option_chain_subminute"},
+    )
+    assert filtered_empty.status_code == 200
+    assert filtered_empty.json()["row_count"] == 0
+    assert filtered_empty.json()["rows"] == []
+
+    assert (
+        client.get(
+            f"/api/v1/market-data/datasets/{src_id}/preview",
+            params={"dataset_type": "option_chain_subminute", "cadence_sec": 10},
+        ).status_code
+        == 422
+    )
+    # Dedicated /option-chain endpoint remains enforced
+    assert (
+        client.get(
+            "/api/v1/market-data/option-chain",
+            params={"source_id": str(src_id), "cadence_sec": 60},
+        ).status_code
+        == 200
+    )
+    assert (
+        client.get(
+            "/api/v1/market-data/option-chain",
+            params={"source_id": str(src_id), "cadence_sec": 10},
+        ).status_code
+        == 422
+    )
+
+    # 3. Disabled or REVOKED option-chain capability rejects preview
+    with Session(engine) as session:
+        prof = session.execute(
+            select(DataCapabilityProfileModel).where(
+                DataCapabilityProfileModel.source_id == src_id
+            )
+        ).scalar_one()
+        prof.option_chain_available = False
+        prof.supported_option_chain_cadences_sec = []
+        session.commit()
+
+    assert (
+        client.get(
+            f"/api/v1/market-data/datasets/{src_id}/preview",
+            params={"dataset_type": "option_chain_subminute"},
+        ).status_code
+        == 422
+    )
+
+    with Session(engine) as session:
+        prof = session.execute(
+            select(DataCapabilityProfileModel).where(
+                DataCapabilityProfileModel.source_id == src_id
+            )
+        ).scalar_one()
+        prof.option_chain_available = True
+        prof.supported_option_chain_cadences_sec = [10, 60, 300]
+        prof.entitlement_status = EntitlementVerificationStatus.REVOKED.value
+        session.commit()
+
+    assert (
+        client.get(
+            f"/api/v1/market-data/datasets/{src_id}/preview",
+            params={"dataset_type": "option_chain_subminute", "cadence_sec": 10},
+        ).status_code
+        == 422
+    )
+
+    # 4. Display entitlement denial rejects preview even when capability is restored
+    with Session(engine) as session:
+        prof = session.execute(
+            select(DataCapabilityProfileModel).where(
+                DataCapabilityProfileModel.source_id == src_id
+            )
+        ).scalar_one()
+        prof.entitlement_status = EntitlementVerificationStatus.VERIFIED.value
+        prof.option_chain_available = True
+        prof.supported_option_chain_cadences_sec = [10, 60, 300]
+        ent = session.execute(
+            select(ProviderEntitlementModel).where(ProviderEntitlementModel.source_id == src_id)
+        ).scalar_one()
+        ent.permitted_display = False
+        session.commit()
+
+    denied = client.get(
+        f"/api/v1/market-data/datasets/{src_id}/preview",
+        params={"dataset_type": "option_chain_subminute", "cadence_sec": 10},
+    )
+    assert denied.status_code == 422
+    assert denied.json()["error"] == "ENTITLEMENT_DISPLAY_PROHIBITED"
     engine.dispose()
 
 

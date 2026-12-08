@@ -360,6 +360,7 @@ def preview_parquet_dataset(
     dataset_type: DatasetType,
     db: Annotated[Session, Depends(get_db)],
     settings: Annotated[Settings, Depends(get_settings)],
+    cadence_sec: Annotated[int | None, Query(gt=0, le=3600)] = None,
     limit: Annotated[int, Query(ge=1, le=200)] = 25,
 ) -> DatasetPreviewResponse:
     """Entitlement-gated and capability-gated DuckDB preview over partitioned Parquet."""
@@ -386,6 +387,7 @@ def preview_parquet_dataset(
         dataset_type=dataset_type,
         profile=profile,
         source_id=source_id,
+        cadence_sec=cadence_sec,
         limit=limit,
     )
     return DatasetPreviewResponse(

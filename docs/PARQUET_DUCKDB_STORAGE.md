@@ -42,6 +42,6 @@ Partition path format beneath `ASTRAQUANT_PARQUET_ROOT_DIR`:
 ## 4. Parameterized, Capability-Gated DuckDB Queries
 
 `DuckDBQueryEngine` executes embedded `:memory:` DuckDB SQL over `read_parquet($1, hive_partitioning=true)` using positional `$1..$n` parameters (zero string interpolation of user inputs).
-- Before returning `tick_trades`, `bbo_quotes`, `l2_orderbook_snapshots`, `l3_orderbook_events`, or `option_chain_subminute`, `DuckDBQueryEngine` enforces `DataCapabilityProfile` (including `require_option_chain()` and stream-scoped sequence-gap checks), failing closed with `CapabilityError`.
+- Before returning `tick_trades`, `bbo_quotes`, `l2_orderbook_snapshots`, `l3_orderbook_events`, or `option_chain_subminute`, `DuckDBQueryEngine` enforces `DataCapabilityProfile` (including explicit `require_option_chain(cadence_sec=...)`, filtering SQL to `supported_option_chain_cadences_sec`, and stream-scoped sequence-gap checks), failing closed with `CapabilityError` on unverified/revoked capabilities or unsupported cadences.
 - DuckDB preview queries preserve exchange sequence ordering (`ORDER BY sequence_number ASC` for `l3_orderbook_events` and `ORDER BY (exchange_seq_id IS NULL) ASC, exchange_seq_id ASC` for `tick_trades`).
 - `summarize_tick_provenance()` explicitly counts `BUY`, `SELL`, `UNKNOWN`, `observed`, and `inferred` records without coercing `UNKNOWN` volume.
