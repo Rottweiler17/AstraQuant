@@ -339,3 +339,132 @@ def test_migration_0010_sentinel_backfill_and_provenance_check_constraints(
         assert downgraded_ver == "UNVERIFIED"
     eng_down.dispose()
     command.upgrade(alembic_cfg, "head")
+
+
+def test_migration_0011_explicit_null_and_sentinel_provenance_guards(
+    tmp_path: Path,
+) -> None:
+    """Verify forward-only migration 0011 enforces explicit IS NOT NULL and full sentinel checks."""
+    db_file = tmp_path / "alembic_tick_0011.db"
+    db_url = f"sqlite:///{db_file}"
+    repo_root = Path(__file__).resolve().parent.parent
+
+    alembic_cfg = Config(str(repo_root / "alembic.ini"))
+    alembic_cfg.set_main_option("script_location", str(repo_root / "backend/app/db/migrations"))
+    alembic_cfg.set_main_option("sqlalchemy.url", db_url)
+
+    # Seed baseline rows at 20261208_0010 before upgrading to 20261208_0011
+    command.upgrade(alembic_cfg, "20261208_0010")
+    eng_0010 = create_engine(db_url)
+    with Session(eng_0010) as session:
+        session.execute(
+            text(
+                "INSERT INTO monthly_index_tick_determinations "
+                "(venue, base_symbol, applicable_year, applicable_month, observation_date, "
+                "underlying_close_level, determined_tick_size, source_circular_ref, "
+                "observation_source, source_reference, verification_status) VALUES "
+                "('NSE', 'NIFTY', 2025, 11, '2025-10-31', 24200, 0.10, 'NSE/FAOP/67135', "
+                "'NSE_INDEX_CLOSE', 'NSE_CM_CLS_20251031', 'VERIFIED'), "
+                "('NSE', 'BANKNIFTY', 2025, 11, '2025-10-31', 51200, 0.20, 'NSE/FAOP/67135', "
+                "'UNKNOWN', 'N/A', 'UNVERIFIED')"
+            )
+        )
+        session.commit()
+    eng_0010.dispose()
+
+    command.upgrade(alembic_cfg, "head")
+    eng_head = create_engine(db_url)
+
+    # Confirm the CHECK constraint SQL explicitly includes IS NOT NULL guards
+    checks = inspect(eng_head).get_check_constraints("monthly_index_tick_determinations")
+    ref_check = next(
+        c for c in checks if c["name"] == "ck_monthly_tick_verified_requires_ref"
+    )
+    sqltext_upper = str(ref_check["sqltext"]).upper()
+    assert "SOURCE_REFERENCE IS NOT NULL" in sqltext_upper
+    assert "OBSERVATION_SOURCE IS NOT NULL" in sqltext_upper
+
+    with Session(eng_head) as session:
+        rows = {
+            r[0]: r[1]
+            for r in session.execute(
+                text(
+                    "SELECT base_symbol, verification_status "
+                    "FROM monthly_index_tick_determinations"
+                )
+            ).all()
+        }
+        assert rows["NIFTY"] == "VERIFIED"
+        assert rows["BANKNIFTY"] == "UNVERIFIED"  # Never auto-promoted
+
+        # Reject all forbidden VERIFIED cases: NULL, blank, UNKNOWN, N/A, NONE in either column
+        rejected_cases: list[tuple[str | None, str | None, int]] = [
+            (None, "NSE_REF_VALID", 1),
+            ("NSE_INDEX_CLOSE", None, 2),
+            ("   ", "NSE_REF_VALID", 3),
+            ("NSE_INDEX_CLOSE", "   ", 4),
+            ("UNKNOWN", "NSE_REF_VALID", 5),
+            ("N/A", "NSE_REF_VALID", 6),
+            ("NONE", "NSE_REF_VALID", 7),
+            ("NSE_INDEX_CLOSE", "UNKNOWN", 8),
+            ("NSE_INDEX_CLOSE", "n/a", 9),
+            ("NSE_INDEX_CLOSE", "none", 10),
+        ]
+        for obs_src, src_ref, mo in rejected_cases:
+            with pytest.raises(IntegrityError):
+                session.execute(
+                    text(
+                        "INSERT INTO monthly_index_tick_determinations "
+                        "(venue, base_symbol, applicable_year, applicable_month, observation_date, "
+                        "underlying_close_level, determined_tick_size, source_circular_ref, "
+                        "observation_source, source_reference, verification_status) "
+                        "VALUES ('NSE', 'NIFTY', 2026, :mo, '2026-01-30', 25000, 0.10, "
+                        "'NSE/FAOP/67135', :obs, :ref, 'VERIFIED')"
+                    ),
+                    {"mo": mo, "obs": obs_src, "ref": src_ref},
+                )
+                session.commit()
+            session.rollback()
+
+        # Valid VERIFIED record accepted
+        session.execute(
+            text(
+                "INSERT INTO monthly_index_tick_determinations "
+                "(venue, base_symbol, applicable_year, applicable_month, observation_date, "
+                "underlying_close_level, determined_tick_size, source_circular_ref, "
+                "observation_source, source_reference, verification_status) "
+                "VALUES ('NSE', 'NIFTY', 2026, 11, '2026-10-30', 25500, 0.10, "
+                "'NSE/FAOP/67135', 'NSE_INDEX_CLOSE', 'NSE_CM_CLS_20261030', 'VERIFIED')"
+            )
+        )
+        # UNVERIFIED record accepted with unavailable/blank source values
+        session.execute(
+            text(
+                "INSERT INTO monthly_index_tick_determinations "
+                "(venue, base_symbol, applicable_year, applicable_month, observation_date, "
+                "underlying_close_level, determined_tick_size, source_circular_ref, "
+                "observation_source, source_reference, verification_status) "
+                "VALUES ('NSE', 'NIFTY', 2026, 12, '2026-11-30', 25600, 0.10, "
+                "'NSE/FAOP/67135', 'UNKNOWN', '', 'UNVERIFIED')"
+            )
+        )
+        session.commit()
+    eng_head.dispose()
+
+    # Safe downgrade to 20261208_0010 preserves all rows without deleting or promoting data
+    command.downgrade(alembic_cfg, "20261208_0010")
+    eng_down = create_engine(db_url)
+    with Session(eng_down) as session:
+        cnt = session.execute(
+            text("SELECT COUNT(*) FROM monthly_index_tick_determinations")
+        ).scalar_one()
+        assert cnt == 4
+        unver_bn = session.execute(
+            text(
+                "SELECT verification_status FROM monthly_index_tick_determinations "
+                "WHERE base_symbol = 'BANKNIFTY'"
+            )
+        ).scalar_one()
+        assert unver_bn == "UNVERIFIED"
+    eng_down.dispose()
+    command.upgrade(alembic_cfg, "head")

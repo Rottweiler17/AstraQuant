@@ -257,7 +257,9 @@ class MonthlyIndexTickDeterminationModel(Base):
         ),
         CheckConstraint(
             "verification_status != 'VERIFIED' OR ("
-            "LENGTH(TRIM(source_reference)) > 0 "
+            "source_reference IS NOT NULL "
+            "AND observation_source IS NOT NULL "
+            "AND LENGTH(TRIM(source_reference)) > 0 "
             "AND UPPER(TRIM(source_reference)) NOT IN ('UNKNOWN', 'N/A', 'NONE') "
             "AND LENGTH(TRIM(observation_source)) > 0 "
             "AND UPPER(TRIM(observation_source)) NOT IN ('UNKNOWN', 'N/A', 'NONE'))",
