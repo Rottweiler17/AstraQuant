@@ -1,6 +1,6 @@
 # AstraQuant — Database & Storage Schema
 
-**Status:** Draft (Consolidated Sprint 0 — Awaiting Architect Sign-Off)  
+**Status:** Implemented through Sprint 2 (`20261208_0004`; Sprint 0 & Sprint 1 Approved, Sprint 2 Awaiting Final Acceptance; Sprint 3+ Target Schema)  
 **Storage Engines:** PostgreSQL + TimescaleDB (Relational, Metadata, Capability Profiles, Aggregated Series, Virtual Ledger) & Apache Parquet + DuckDB (High-Density Ticks, L2 Depth Snapshots, L3 Order Events, Sub-Minute Option Chains)  
 **Migrations:** Alembic (for all PostgreSQL/TimescaleDB DDL)
 

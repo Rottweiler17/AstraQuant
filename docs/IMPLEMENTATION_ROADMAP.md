@@ -1,6 +1,6 @@
 # AstraQuant — Implementation Roadmap
 
-**Status:** Consolidated Sprint 0 — Awaiting Architect Sign-Off  
+**Status:** Sprint 0 & Sprint 1 Approved — Sprint 2 Implemented & Awaiting Principal Architect Acceptance  
 **Authoritative Architecture:** [MASTER_ARCHITECTURE.md](MASTER_ARCHITECTURE.md)  
 **Guiding Principle:** Build cleanly in strictly bounded vertical slices. Never implement UI, unverified provider integrations, order-flow math, strategies, or ML ahead of verified contracts, capability guards, and tests.
 
@@ -12,14 +12,14 @@
 
 ---
 
-## Sprint 0: Governance, Architecture Consolidation & Design Sign-Off *(Current Stage — Active Review)*
+## Sprint 0: Governance, Architecture Consolidation & Design Sign-Off *(Approved)*
 - **Deliverables:** Authoritative `docs/MASTER_ARCHITECTURE.md`, `AGENTS.md`, `TASKS.md`, `README.md`, `.gitignore`, `docs/` specifications, ADRs 001–005, and `docs/ARCHITECT_HANDOFF_REPORT.md`.
 - **Exit Gate (Architect Approval Required):**
   - Approve consolidated architecture, capability tiers (`OHLCV`, `L1`, `L2`, `L3`), `1m` option-chain baseline, tech stack (ADRs 001–005), and Sprint 1 boundaries.
 
 ---
 
-## Sprint 1: Backend Foundation, Database & Domain Contracts *(Strictly Bounded)*
+## Sprint 1: Backend Foundation, Database & Domain Contracts *(Approved — Strictly Bounded Baseline)*
 - **Depends On:** Sprint 0 sign-off.
 - **Allowed Scope ONLY:**
   - Repository and application scaffolding (`pyproject.toml`, `uv.lock` for Python 3.12, `backend/` package layout).
@@ -33,7 +33,7 @@
 
 ---
 
-## Sprint 2: Vendor-Independent Data Layer, Parquet/DuckDB & Frontend Shell *(Implemented — Pending Sign-Off)*
+## Sprint 2: Vendor-Independent Data Layer, Parquet/DuckDB & Frontend Shell *(Implemented — Awaiting Principal Architect Acceptance)*
 - **Depends On:** Sprint 1.
 - **Scope:**
   - Vendor-independent `MarketDataPort` and deterministic file/Parquet ingestion pipeline (`OHLCV`, `1m` baseline option-chain snapshots with `5m`/sub-minute schema support, and verified `L1`/`L2`/`L3` fixtures) with fail-closed `ProviderEntitlement` checks and explicit `option_chain_available` + `supported_option_chain_cadences_sec` verification (never inferred from tier) on storage and read display.

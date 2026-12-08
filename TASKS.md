@@ -37,7 +37,7 @@
 
 ---
 
-## Sprint 1: Core Backend Foundation, Database & Domain Contracts *(Implemented — Stopped for Review)*
+## Sprint 1: Core Backend Foundation, Database & Domain Contracts *(Approved)*
 *(Explicitly excludes broker execution, live trading, strategy signals, order-flow math, ML models, LLM agents, unverified market-data integrations, and frontend build.)*
 
 - [x] Initialize Python 3.12 project with `uv`, `pyproject.toml`, `.python-version`, and committed `uv.lock`
