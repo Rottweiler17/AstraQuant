@@ -1,7 +1,7 @@
 # TASKS.md — AstraQuant Implementation Roadmap & Sprint Tracker
 
-**Current Phase:** Sprint 3A — NSE F&O Reference Verification & Contract Master Foundation *(Implemented & Verified — Awaiting Principal Architect Sign-Off)*  
-**Gate Status:** **STOPPED AFTER SPRINT 3A** *(Do not begin Sprint 3B Quant/Pricing/IV/Greeks or Sprint 4 Order-Flow until Principal Architect reviews and authorizes Sprint 3B.)*  
+**Current Phase:** Sprint 3B PLANNING ONLY *(Sprint 3A Approved; Sprint 3B Architecture/Math/Rate/Test Plan Submitted for Review — Zero Implementation Code Written)*  
+**Gate Status:** **STOPPED AFTER SPRINT 3B PLANNING** *(Do not write Sprint 3B production code, install dependencies, or create migrations until Principal Architect signs off Sprint 3B planning deliverables.)*  
 **Authoritative Architecture:** [docs/MASTER_ARCHITECTURE.md](docs/MASTER_ARCHITECTURE.md)
 
 ---
@@ -68,21 +68,28 @@
 
 ---
 
-## Sprint 3A: NSE F&O Reference Verification & Contract Master Foundation *(Implemented — Stopped for Review)*
+## Sprint 3A: NSE F&O Reference Verification & Contract Master Foundation *(Approved)*
 
 - [x] Verify official NSE & SEBI circulars (`NSE/FAOP/64625`, `NSE/FAOP/67372`, `NSE/FAOP/70616`, `NSE/FAOP/64506`, `NSE/FAOP/68589`/`68685`/`68747`, `NSE/FAOP/67135`, `NSE/FAOP/55756`, `NEATFO` core fields `0..9`, `SEBI/HO/MRD/TPD/P/CIR/2024/132`) and record explicit `UNVERIFIED` historical gaps & deferred Sprint 3B rate sources in `docs/REFERENCE_REGISTER.md`
 - [x] Extend Pydantic v2 domain contracts (`backend/app/domain/contracts.py`, `enums.py`) and Alembic migrations `20261208_0006`–`20261208_0011` (contract-specific lot transitions, `monthly_index_tick_determinations` with `source_reference`, `UNVERIFIED` server default & explicit `IS NOT NULL` + sentinel CHECK constraints on `observation_source` and `source_reference`, tick/spec/expiry/strike/linkage tables) verified across SQLite roundtrip and live PostgreSQL/TimescaleDB
 - [x] Implement Sprint 3A review & final corrections: contract-specific `NSE/FAOP/70616` lot resolution prioritizing verified `instrument_snapshots`, fail-closed `exchange_sessions` holiday validation, `UNVERIFIED` historical strike provenance post-`55756`, final-session-validated monthly `NSE/FAOP/67135` `FUTIDX` tick determinations (defaulting `UNVERIFIED`) + snapshot-vs-monthly tick mismatch detection, and honest `UNVERIFIED` trailing-field `NEATFO` core parser validation
 - [x] Add read-only `/api/v1/contracts/*` FastAPI endpoints and `/contracts` Next.js/TypeScript panel backed strictly by live APIs
-- [ ] **GATE:** Principal Architect Sprint 3A sign-off & Sprint 3B authorization.
+- [x] **GATE:** Principal Architect Sprint 3A sign-off & Sprint 3B planning authorization.
 
 ---
 
-## Downstream Backlog (Sprints 3B–9)
+## Sprint 3B: Quantitative Core & Volatility/Greeks Engine *(Planning Complete — Awaiting Architect Approval)*
 
-### Sprint 3B: Quantitative Core & Volatility/Greeks Engine
-*(Depends on: Sprint 3A sign-off & historical RBI T-Bill / FBIL MIBOR ingestion)*
-- [ ] Black-76/BSM pricer, IV solver, Greeks, stats (ADF/KPSS, OLS/HAC, factors), Hurst (R/S + DFA), Monte Carlo, VaR/ES
+*(Planning-only deliverables completed under strict read-only boundary; zero production code, migrations, or package installs executed.)*
+- [x] Primary-source reference-rate research & discounting methodology (`docs/SPRINT3B_REFERENCE_RATE_RESEARCH.md`, `ADR-006`, `docs/REFERENCE_REGISTER.md` `REF-RATE-001`..`003`) covering RBI 91-Day T-Bill & FBIL Overnight MIBOR (incl. Press Release `7/2025-26` effective `2025-08-04` and FBIL Benchmarks License Agreement gate)
+- [x] Exact mathematical specification (`docs/SPRINT3B_MATHEMATICAL_SPECIFICATION.md`, `ADR-007`) for Black-76, BSM, Brent IV solver, standardized Greeks, Vol estimators & no-extrapolation IV surface, stats & DFA/R/S Hurst, seeded Monte Carlo, and VaR/ES + Kupiec/Christoffersen backtesting
+- [x] Implementation plan (`docs/SPRINT3B_IMPLEMENTATION_PLAN.md`), API/Pydantic contracts (`docs/SPRINT3B_API_CONTRACTS.md`), and verification test strategy (`docs/SPRINT3B_TEST_STRATEGY.md`)
+- [ ] **GATE:** Principal Architect sign-off on Sprint 3B mathematical/rate plan & authorization to implement code/migrations.
+- [ ] Proposed Sprint 3B Implementation Slice (blocked pending plan approval): `numpy`/`scipy`/`statsmodels` lock, `macro_rates` migration `0012`, `services/quant/*`, `/api/v1/quant/*`, and full deterministic Pytest suite
+
+---
+
+## Downstream Backlog (Sprints 4–9)
 
 ### Sprint 4: Order-Flow Core (`L1`+) — Footprint, Volume Profile & Delta/CVD
 *(Depends on: Sprint 2 & Sprint 3; tick-exact mode gated to verified `L1`+ data)*

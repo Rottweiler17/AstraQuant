@@ -6,7 +6,7 @@ Run the following PowerShell script from the repository root (`D:\Trading\AstraQ
 $ErrorActionPreference = "Stop"
 
 $sourceRoot = (Resolve-Path "D:\Trading\AstraQuant").Path
-$destZip    = "D:\Trading\AstraQuant_Sprint3A.zip"
+$destZip    = "D:\Trading\AstraQuant_Sprint3B_Plan.zip"
 $destZipFull = [System.IO.Path]::GetFullPath($destZip)
 
 # Directories excluded at ANY depth (never descended into)
@@ -179,7 +179,14 @@ try {
         "frontend/src/components/ContractCoveragePanel.tsx",
         "docs/MASTER_ARCHITECTURE.md",
         "docs/SPRINT2_ACCEPTANCE_REPORT.md",
-        "docs/SPRINT3_ACCEPTANCE_REPORT.md"
+        "docs/SPRINT3_ACCEPTANCE_REPORT.md",
+        "docs/SPRINT3B_IMPLEMENTATION_PLAN.md",
+        "docs/SPRINT3B_MATHEMATICAL_SPECIFICATION.md",
+        "docs/SPRINT3B_REFERENCE_RATE_RESEARCH.md",
+        "docs/SPRINT3B_API_CONTRACTS.md",
+        "docs/SPRINT3B_TEST_STRATEGY.md",
+        "docs/ADR/006-sprint3b-rate-benchmark-and-discounting.md",
+        "docs/ADR/007-sprint3b-derivatives-pricing-and-greek-conventions.md"
     )
     foreach ($req in $required) {
         if ($entries -notcontains $req) {
