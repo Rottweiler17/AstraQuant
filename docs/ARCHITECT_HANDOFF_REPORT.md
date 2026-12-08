@@ -6,34 +6,33 @@ This document maintains a structured, copy-paste-ready engineering status report
 
 ---
 
-## Latest Report — Sprint 3A: Final Architect Review Corrections Implemented & Verified
+## Latest Report — Sprint 3A: Final Migration & Review Corrections Implemented & Verified
 
 ```markdown
-# AstraQuant — Sprint 3A Final Correction Report
-Date: 2026-12-08 | Phase: Sprint 3A (Final Review Corrections Completed) | Status: STOPPED FOR PRINCIPAL ARCHITECT SIGN-OFF BEFORE SPRINT 3B
+# AstraQuant — Sprint 3A Final Correction & Migration Report
+Date: 2026-12-08 | Phase: Sprint 3A (Migration 0009 & Final Corrections Completed) | Status: STOPPED FOR PRINCIPAL ARCHITECT SIGN-OFF BEFORE SPRINT 3B
 
-## 1. Final Corrections Implemented (Strictly Within Sprint 3A)
-1. **Final-Session Calendar Validation & Provenance in `record_monthly_tick_determination()`:**
-   - Added traceable `source_reference` column to `monthly_index_tick_determinations` (`20261208_0008`) and changed default `verification_status` to `UNVERIFIED` (never auto-promoting caller inputs to `VERIFIED`).
-   - Enforced preceding-month `exchange_sessions` calendar proof: validates non-empty `observation_source` + `source_reference` + `source_circular_ref`, handles holiday-adjusted final trading sessions, rejects earlier-than-final-session observations, and fails closed when preceding-month final-session calendar evidence is missing or trailing month-end days lack explicit session records.
-2. **Futures Snapshot vs Monthly Tick Determination Cross-Check (`discover_contracts()`):**
-   - Added `monthly_determined_tick_size`, `tick_size_alignment_status` (`MATCHED_VERIFIED`, `MISMATCH`, `UNVERIFIED`, `MONTHLY_UNAVAILABLE`), and `tick_size_alignment_notes` to `FuturesContractSpec`.
-   - Preserves observed snapshot `tick_size` and monthly determination untouched, flags conflicts explicitly in `unavailable_reasons`, and never claims `MATCHED_VERIFIED` when values conflict or either source is `UNVERIFIED`.
-3. **Prior Sprint 3A Corrections Preserved:**
-   - Contract-specific `NSE/FAOP/70616` lot transitions (`20261208_0007`), fail-closed holiday calendar (`_derive_holiday_adjusted_expiry`), `UNVERIFIED` historical strike schemes post-`55756`, and honest `UNVERIFIED` trailing-field `NEATFO` core parser validation.
+## 1. Corrections Implemented (Strictly Within Sprint 3A)
+1. **Forward-Only Migration `20261208_0009` (`monthly_index_tick_determinations` Server Default & Reference Gate):**
+   - Created forward-only Alembic migration `20261208_0009_sprint3a_tick_verification_default.py` revising `20261208_0008` without altering prior applied migrations.
+   - Downgrades any existing `monthly_index_tick_determinations` rows with blank/`UNKNOWN`/`N/A`/`NONE` `source_reference` or empty `observation_source` to `UNVERIFIED`, alters column `server_default` to `'UNVERIFIED'` matching `MonthlyIndexTickDeterminationModel`, preserves valid `VERIFIED` and `UNVERIFIED` rows without auto-promotion, and adds DB CHECK constraints `ck_monthly_tick_verif_status` and `ck_monthly_tick_verified_requires_ref`.
+   - Added migration test `test_migration_0009_monthly_tick_default_backfill_constraint_and_downgrade` in `tests/test_database_and_migrations.py` verifying default `UNVERIFIED`, blank-ref downgrade, DB check constraint rejection, non-promotion, and safe non-destructive downgrade/re-upgrade.
+2. **Final-Session Calendar Validation & Snapshot vs. Monthly Tick Cross-Check:**
+   - `record_monthly_tick_determination()` validates preceding-month final verified trading session (`exchange_sessions`) with traceable `source_reference` & `observation_source`, defaulting `UNVERIFIED`.
+   - `discover_contracts()` compares snapshot `tick_size` vs applicable monthly determination (`MATCHED_VERIFIED`, `MISMATCH`, `UNVERIFIED`, `MONTHLY_UNAVAILABLE`) without overwriting either value.
 
 ## 2. Verification & Observed Outputs (Post Final Edits)
 - **Backend Automated Suite (`PYTHONDONTWRITEBYTECODE=1`):**
-  - `uv run pytest -q` -> `62 passed, 1 warning in 16.12s` (`StarletteDeprecationWarning` on httpx client; 0 failures, 0 skipped; covers `tests/test_database_and_migrations.py`, `tests/test_sprint3a_contract_master.py`, `tests/test_sprint3a_discovery_and_scanner.py`, plus all Sprint 1 & 2 suites).
+  - `uv run pytest -q` -> `63 passed, 1 warning in 42.99s` (`StarletteDeprecationWarning` on httpx client; 0 failures, 0 skipped).
   - `uv run ruff check .` -> `All checks passed!`
-  - `uv run mypy backend` -> `Success: no issues found in 51 source files`
+  - `uv run mypy backend` -> `Success: no issues found in 52 source files`
 - **Frontend Automated Suite:**
-  - `npm run typecheck` (`tsc --noEmit`) -> Exit `0`; `npm run lint` (`eslint .`) -> Exit `0`; `npm test` (`vitest run`) -> `Test Files 1 passed (1)`, `Tests 7 passed (7)`; `npm run build` (`next build`) -> Exit `0`, `8/8` static routes including `/contracts`.
+  - `npm run typecheck` (`tsc --noEmit`) -> Exit `0`; `npm run lint` (`eslint .`) -> Exit `0`; `npm test` (`vitest run`) -> `Test Files 1 passed (1)`, `Tests 7 passed (7)` (`707ms`); `npm run build` (`next build`) -> Exit `0`, `8/8` static routes including `/contracts`.
 - **Live PostgreSQL / TimescaleDB Verification (`5433 -> 5432`):**
-  - `uv run alembic upgrade head` -> `Running upgrade 20261208_0007 -> 20261208_0008`; `uv run alembic current` -> `20261208_0008 (head)`.
+  - `uv run alembic upgrade head` -> `Running upgrade 20261208_0008 -> 20261208_0009`; `uv run alembic current` -> `20261208_0009 (head)`.
 
 ## 3. Requested Next Step
-Review the updated Sprint 3A implementation, regression tests, updated documentation, and `D:\Trading\AstraQuant_Sprint3A.zip`, issue Sprint 3A sign-off, and authorize **Sprint 3B**.
+Review the updated Sprint 3A implementation, migration `20261208_0009`, tests, updated documentation, and `D:\Trading\AstraQuant_Sprint3A.zip`, issue Sprint 3A sign-off, and authorize **Sprint 3B**.
 ```
 
 ---

@@ -251,6 +251,17 @@ class MonthlyIndexTickDeterminationModel(Base):
         CheckConstraint("applicable_month >= 1 AND applicable_month <= 12", name="ck_tick_month"),
         CheckConstraint("underlying_close_level > 0", name="ck_tick_obs_level_pos"),
         CheckConstraint("determined_tick_size > 0", name="ck_tick_obs_size_pos"),
+        CheckConstraint(
+            "verification_status IN ('VERIFIED', 'UNVERIFIED')",
+            name="ck_monthly_tick_verif_status",
+        ),
+        CheckConstraint(
+            "verification_status != 'VERIFIED' OR ("
+            "LENGTH(TRIM(source_reference)) > 0 "
+            "AND UPPER(TRIM(source_reference)) NOT IN ('UNKNOWN', 'N/A', 'NONE') "
+            "AND LENGTH(TRIM(observation_source)) > 0)",
+            name="ck_monthly_tick_verified_requires_ref",
+        ),
         UniqueConstraint(
             "venue",
             "base_symbol",
