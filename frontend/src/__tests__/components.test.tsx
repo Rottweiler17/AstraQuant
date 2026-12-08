@@ -2,6 +2,7 @@ import { render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { CapabilityCoveragePanel } from "@/components/CapabilityCoveragePanel";
+import { ContractCoveragePanel } from "@/components/ContractCoveragePanel";
 import { DataHealthPanel } from "@/components/DataHealthPanel";
 import { InstrumentExplorerPanel } from "@/components/InstrumentExplorerPanel";
 import * as api from "@/lib/api";
@@ -284,5 +285,232 @@ describe("Sprint 2 Research Terminal Panels", () => {
     });
     expect(screen.getByText("NSE:OPTION:NIFTY:2026-12-31:24000:CE")).toBeInTheDocument();
     expect(screen.getAllByText("SYNTHETIC").length).toBeGreaterThanOrEqual(2);
+  });
+
+  it("renders ContractCoveragePanel with futures roles, separated CE/PE options, lot size & QA status", async () => {
+    vi.spyOn(api, "fetchContractUnderlyings").mockResolvedValue([
+      {
+        instrument_id: "u-nifty",
+        canonical_symbol: "NSE:INDEX:NIFTY",
+        venue: "NSE",
+        segment: "CM",
+        base_symbol: "NIFTY",
+        quote_currency: "INR",
+        is_active: true,
+      },
+      {
+        instrument_id: "u-bn",
+        canonical_symbol: "NSE:INDEX:BANKNIFTY",
+        venue: "NSE",
+        segment: "CM",
+        base_symbol: "BANKNIFTY",
+        quote_currency: "INR",
+        is_active: true,
+      },
+    ]);
+    vi.spyOn(api, "fetchContractDiscovery").mockResolvedValue({
+      as_of_date: "2026-01-15",
+      underlying: {
+        instrument_id: "u-nifty",
+        canonical_symbol: "NSE:INDEX:NIFTY",
+        venue: "NSE",
+        segment: "CM",
+        base_symbol: "NIFTY",
+        quote_currency: "INR",
+        is_active: true,
+      },
+      active_spec_rule: {
+        venue: "NSE",
+        base_symbol: "NIFTY",
+        effective_from: "2025-09-01",
+        effective_to: null,
+        expiry_weekday: "TUESDAY",
+        holiday_adjustment_rule: "PRECEDING_TRADING_DAY",
+        weekly_enabled: true,
+        monthly_enabled: true,
+        quarterly_enabled: true,
+        exercise_style: "EUROPEAN",
+        source_circular_ref: "NSE/FAOP/68747",
+        verification_status: "VERIFIED",
+        notes: "",
+      },
+      active_lot_size: {
+        venue: "NSE",
+        base_symbol: "NIFTY",
+        effective_from: "2025-12-31",
+        effective_to: null,
+        lot_size: 65,
+        source_circular_ref: "NSE/FAOP/70616",
+        verification_status: "VERIFIED",
+        notes: "",
+      },
+      active_tick_rules: [
+        {
+          venue: "NSE",
+          base_symbol: "NIFTY",
+          contract_type: "FUT",
+          effective_from: "2025-04-15",
+          effective_to: null,
+          min_underlying_level: "15000.0001",
+          max_underlying_level: "30000.0000",
+          tick_size: "0.10",
+          source_circular_ref: "NSE/FAOP/67135",
+          verification_status: "VERIFIED",
+          notes: "",
+        },
+      ],
+      active_strike_schemes: [],
+      lot_size_history: [
+        {
+          venue: "NSE",
+          base_symbol: "NIFTY",
+          effective_from: "2025-12-31",
+          effective_to: null,
+          lot_size: 65,
+          source_circular_ref: "NSE/FAOP/70616",
+          verification_status: "VERIFIED",
+          notes: "",
+        },
+      ],
+      expiry_calendar: [],
+      futures_contracts: [
+        {
+          instrument_id: "f-cur",
+          underlying_id: "u-nifty",
+          canonical_symbol: "NSE:FUTURE:NIFTY:2026-01-27",
+          venue: "NSE",
+          segment: "NFO",
+          asset_class: "FUTURE",
+          base_symbol: "NIFTY",
+          contract_type: "FUT",
+          expiry_date: "2026-01-27",
+          expiry_cycle: "MONTHLY",
+          strike_price: null,
+          exercise_style: "EUROPEAN",
+          listing_date: null,
+          is_expired: false,
+          as_of_date: "2026-01-15",
+          provider_id: "SYNTH_MASTER",
+          provider_token: "F1",
+          lot_size: 65,
+          tick_size: "0.10",
+          source_reference: "NSE/FAOP/70616",
+          verification_status: "VERIFIED",
+          is_synthetic: true,
+          series_role: "CURRENT",
+        },
+      ],
+      available_option_expiries: ["2026-01-27"],
+      selected_option_expiry: "2026-01-27",
+      atm_resolution: {
+        reference_price: "24515",
+        reference_source: "POINT_IN_TIME_OPTION_CHAIN_SPOT",
+        atm_strike: "24500",
+        strike_step_used: "50",
+        strikes_above: 2,
+        strikes_below: 2,
+        available_strikes_in_master: ["24500"],
+        selected_strikes: ["24500"],
+      },
+      ce_contracts: [
+        {
+          instrument_id: "ce-24500",
+          underlying_id: "u-nifty",
+          canonical_symbol: "NSE:OPTION:NIFTY:2026-01-27:24500:CE",
+          venue: "NSE",
+          segment: "NFO",
+          asset_class: "OPTION",
+          base_symbol: "NIFTY",
+          contract_type: "CE",
+          expiry_date: "2026-01-27",
+          expiry_cycle: "MONTHLY",
+          strike_price: "24500",
+          exercise_style: "EUROPEAN",
+          listing_date: null,
+          is_expired: false,
+          as_of_date: "2026-01-15",
+          provider_id: "SYNTH_MASTER",
+          provider_token: "CE1",
+          lot_size: 65,
+          tick_size: "0.05",
+          source_reference: "NSE/FAOP/70616",
+          verification_status: "VERIFIED",
+          is_synthetic: true,
+          matched_futures_symbol: "NSE:FUTURE:NIFTY:2026-01-27",
+        },
+      ],
+      pe_contracts: [
+        {
+          instrument_id: "pe-24500",
+          underlying_id: "u-nifty",
+          canonical_symbol: "NSE:OPTION:NIFTY:2026-01-27:24500:PE",
+          venue: "NSE",
+          segment: "NFO",
+          asset_class: "OPTION",
+          base_symbol: "NIFTY",
+          contract_type: "PE",
+          expiry_date: "2026-01-27",
+          expiry_cycle: "MONTHLY",
+          strike_price: "24500",
+          exercise_style: "EUROPEAN",
+          listing_date: null,
+          is_expired: false,
+          as_of_date: "2026-01-15",
+          provider_id: "SYNTH_MASTER",
+          provider_token: "PE1",
+          lot_size: 65,
+          tick_size: "0.05",
+          source_reference: "NSE/FAOP/70616",
+          verification_status: "VERIFIED",
+          is_synthetic: true,
+          matched_futures_symbol: "NSE:FUTURE:NIFTY:2026-01-27",
+        },
+      ],
+      linkages: [],
+      unavailable_reasons: [],
+    });
+    vi.spyOn(api, "fetchOptionChainScan").mockResolvedValue({
+      underlying_symbol: "NSE:INDEX:NIFTY",
+      expiry_date: "2026-01-27",
+      cadence_sec: 60,
+      source_id: "s1",
+      source_name: "SYNTH_AUTHORIZED_CHAIN",
+      total_rows: 1,
+      unavailable_reason: null,
+      rows: [
+        {
+          ts_exchange_utc: "2026-01-15T05:30:00Z",
+          ts_receipt_utc: "2026-01-15T05:30:01Z",
+          underlying_symbol: "NSE:INDEX:NIFTY",
+          canonical_symbol: "NSE:OPTION:NIFTY:2026-01-27:24500:CE",
+          expiry_date: "2026-01-27",
+          strike_price: "24500",
+          contract_type: "CE",
+          underlying_spot: "24515",
+          bid_px: "180.10",
+          ask_px: "181.20",
+          last_px: "180.50",
+          volume: 1200,
+          open_interest: 54000,
+          source_id: "s1",
+          source_name: "SYNTH_AUTHORIZED_CHAIN",
+          cadence_sec: 60,
+          data_quality_status: "CLEAN",
+          quality_notes: "No open data-quality alerts",
+          historical_lot_size: 65,
+          verification_status: "VERIFIED",
+          is_synthetic: true,
+        },
+      ],
+    });
+
+    render(<ContractCoveragePanel />);
+    await waitFor(() => {
+      expect(screen.getByText("NSE:OPTION:NIFTY:2026-01-27:24500:CE")).toBeInTheDocument();
+    });
+    expect(screen.getByText("NSE:OPTION:NIFTY:2026-01-27:24500:PE")).toBeInTheDocument();
+    expect(screen.getByText("65 units")).toBeInTheDocument();
+    expect(screen.getAllByText(/NSE\/FAOP\/70616/).length).toBeGreaterThanOrEqual(1);
+    expect(screen.getByText("CLEAN")).toBeInTheDocument();
   });
 });

@@ -15,6 +15,7 @@ const NAV_ITEMS = [
   { href: "/data-health", label: "Data Health" },
   { href: "/capabilities", label: "Capability Coverage" },
   { href: "/instruments", label: "Instrument Master Explorer" },
+  { href: "/contracts", label: "F&O Contract Coverage" },
 ] as const;
 
 export function AppShell({ children }: AppShellProps) {

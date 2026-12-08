@@ -3,6 +3,7 @@
 from fastapi import APIRouter
 
 from backend.app.api.v1.capabilities import router as capabilities_router
+from backend.app.api.v1.contracts import router as contracts_router
 from backend.app.api.v1.data_health import router as data_health_router
 from backend.app.api.v1.health import router as health_router
 from backend.app.api.v1.instruments import router as instruments_router
@@ -12,5 +13,6 @@ api_v1_router = APIRouter()
 api_v1_router.include_router(health_router)
 api_v1_router.include_router(data_health_router)
 api_v1_router.include_router(capabilities_router)
+api_v1_router.include_router(contracts_router)
 api_v1_router.include_router(instruments_router)
 api_v1_router.include_router(market_data_router)

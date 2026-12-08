@@ -61,6 +61,7 @@
 | [ORIGINAL_FULL_IMPLEMENTATION_PLAN.md](docs/archive/ORIGINAL_FULL_IMPLEMENTATION_PLAN.md) | Archived original 1,229-line `Master_Architecture.md` (historical reference only) |
 | [REFERENCE_REGISTER.md](docs/REFERENCE_REGISTER.md) | Auditable register for circulars, papers, videos, and repositories |
 | [SPRINT2_ACCEPTANCE_REPORT.md](docs/SPRINT2_ACCEPTANCE_REPORT.md) | Sprint 2 architecture verification, entitlement enforcement, and review corrections checklist |
+| [SPRINT3_ACCEPTANCE_REPORT.md](docs/SPRINT3_ACCEPTANCE_REPORT.md) | Sprint 3A official reference verification, NSE F&O contract master & discovery checklist |
 | [ARCHITECT_HANDOFF_REPORT.md](docs/ARCHITECT_HANDOFF_REPORT.md) | Copy-paste status reports for Principal Architect review |
 
 ---
@@ -69,5 +70,6 @@
 
 - **Sprint 0:** Approved (authoritative architecture, specifications, ADRs 001–005, and requirements traceability audit completed).
 - **Sprint 1:** Approved (backend foundation, Pydantic domain contracts, Docker TimescaleDB, Alembic `20261207_0001`, Pytest suite).
-- **Sprint 2:** Implemented with final Principal Architect review corrections (`ProviderEntitlement` ingestion/display gating, explicit `option_chain_available` & cadence verification, stream-scoped `dataset_type` `SEQ_GAP` invalidation & resynchronization, authoritative exchange-sequence Parquet ordering, atomic 3-phase multi-date Parquet batch writes, Alembic `20261208_0004`, Next.js terminal & Sprint 2 documentation); awaiting Principal Architect sign-off.
-- **Sprint 3:** Not authorized.
+- **Sprint 2:** Approved (vendor-independent `MarketDataPort`, synthetic multi-tier fixtures, stream-isolated QA, atomic Parquet + DuckDB committed-manifest visibility, Next.js research terminal shell).
+- **Sprint 3A:** Implemented & verified (NSE/SEBI circular verification in `docs/REFERENCE_REGISTER.md` with explicit `UNVERIFIED` historical gaps & deferred Sprint 3B rate benchmarks, Alembic `20261208_0006`, `ContractMasterIngestionService`, `ContractDiscoveryService`, capability-gated `OptionChainScannerService`, read-only `/api/v1/contracts/*` endpoints, and `/contracts` Next.js panel); awaiting Principal Architect sign-off before Sprint 3B.
+- **Sprint 3B+:** Not authorized.

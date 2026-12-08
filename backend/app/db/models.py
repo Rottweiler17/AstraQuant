@@ -74,6 +74,11 @@ class InstrumentSnapshotModel(Base):
     provider_token: Mapped[str | None] = mapped_column(Text, nullable=True)
     lot_size: Mapped[int] = mapped_column(Integer, nullable=False)
     tick_size: Mapped[Decimal] = mapped_column(Numeric(18, 8), nullable=False)
+    source_sha256: Mapped[str | None] = mapped_column(Text, nullable=True)
+    source_reference: Mapped[str | None] = mapped_column(Text, nullable=True)
+    verification_status: Mapped[str] = mapped_column(
+        Text, nullable=False, default="VERIFIED", server_default="VERIFIED"
+    )
     metadata_json: Mapped[dict[str, Any]] = mapped_column(
         JSON_VARIANT, nullable=False, default=dict
     )
@@ -104,6 +109,10 @@ class DerivativesContractModel(Base):
     exercise_style: Mapped[str] = mapped_column(Text, nullable=False, default="EUROPEAN")
     listing_date: Mapped[date | None] = mapped_column(Date, nullable=True)
     is_expired: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    source_reference: Mapped[str | None] = mapped_column(Text, nullable=True)
+    verification_status: Mapped[str] = mapped_column(
+        Text, nullable=False, default="VERIFIED", server_default="VERIFIED"
+    )
 
     __table_args__ = (
         CheckConstraint("contract_type IN ('FUT', 'CE', 'PE')", name="ck_deriv_contract_type"),
@@ -125,6 +134,10 @@ class LotSizeHistoryModel(Base):
     effective_to: Mapped[date | None] = mapped_column(Date, nullable=True)
     lot_size: Mapped[int] = mapped_column(Integer, nullable=False)
     source_circular_ref: Mapped[str | None] = mapped_column(Text, nullable=True)
+    verification_status: Mapped[str] = mapped_column(
+        Text, nullable=False, default="VERIFIED", server_default="VERIFIED"
+    )
+    notes: Mapped[str] = mapped_column(Text, nullable=False, default="", server_default="")
 
     __table_args__ = (
         CheckConstraint("lot_size > 0", name="ck_lot_size_history_positive"),
@@ -153,6 +166,176 @@ class ExchangeSessionModel(Base):
     notes: Mapped[str | None] = mapped_column(Text, nullable=True)
 
     __table_args__ = (UniqueConstraint("venue", "session_date", name="uq_exchange_sessions_date"),)
+
+
+class TickSizeHistoryModel(Base):
+    """Effective-dated tick size rules supporting flat OPTIDX and tiered FUTIDX slabs."""
+
+    __tablename__ = "tick_size_history"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    venue: Mapped[str] = mapped_column(Text, nullable=False)
+    base_symbol: Mapped[str] = mapped_column(Text, nullable=False)
+    contract_type: Mapped[str] = mapped_column(Text, nullable=False)
+    effective_from: Mapped[date] = mapped_column(Date, nullable=False)
+    effective_to: Mapped[date | None] = mapped_column(Date, nullable=True)
+    min_underlying_level: Mapped[Decimal] = mapped_column(
+        Numeric(18, 4), nullable=False, default=Decimal("0")
+    )
+    max_underlying_level: Mapped[Decimal | None] = mapped_column(Numeric(18, 4), nullable=True)
+    tick_size: Mapped[Decimal] = mapped_column(Numeric(18, 8), nullable=False)
+    source_circular_ref: Mapped[str | None] = mapped_column(Text, nullable=True)
+    verification_status: Mapped[str] = mapped_column(
+        Text, nullable=False, default="VERIFIED", server_default="VERIFIED"
+    )
+    notes: Mapped[str] = mapped_column(Text, nullable=False, default="", server_default="")
+
+    __table_args__ = (
+        CheckConstraint("tick_size > 0", name="ck_tick_size_history_positive"),
+        CheckConstraint(
+            "contract_type IN ('FUT', 'CE', 'PE', 'OPT')", name="ck_tick_contract_type"
+        ),
+        UniqueConstraint(
+            "venue",
+            "base_symbol",
+            "contract_type",
+            "effective_from",
+            "min_underlying_level",
+            name="uq_tick_size_effective",
+        ),
+    )
+
+
+class ContractSpecificationModel(Base):
+    """Effective-dated exchange contract specification rules for expiry & weekly availability."""
+
+    __tablename__ = "contract_specifications"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    venue: Mapped[str] = mapped_column(Text, nullable=False)
+    base_symbol: Mapped[str] = mapped_column(Text, nullable=False)
+    effective_from: Mapped[date] = mapped_column(Date, nullable=False)
+    effective_to: Mapped[date | None] = mapped_column(Date, nullable=True)
+    expiry_weekday: Mapped[str] = mapped_column(Text, nullable=False)
+    holiday_adjustment_rule: Mapped[str] = mapped_column(
+        Text, nullable=False, default="PRECEDING_TRADING_DAY"
+    )
+    weekly_enabled: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
+    monthly_enabled: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
+    quarterly_enabled: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
+    exercise_style: Mapped[str] = mapped_column(Text, nullable=False, default="EUROPEAN")
+    source_circular_ref: Mapped[str] = mapped_column(Text, nullable=False)
+    verification_status: Mapped[str] = mapped_column(
+        Text, nullable=False, default="VERIFIED", server_default="VERIFIED"
+    )
+    notes: Mapped[str] = mapped_column(Text, nullable=False, default="", server_default="")
+
+    __table_args__ = (
+        UniqueConstraint("venue", "base_symbol", "effective_from", name="uq_contract_spec_eff"),
+    )
+
+
+class ExpiryCalendarModel(Base):
+    """Observed or resolved contract expiry calendar with exchange holiday adjustments."""
+
+    __tablename__ = "expiry_calendar"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    venue: Mapped[str] = mapped_column(Text, nullable=False)
+    base_symbol: Mapped[str] = mapped_column(Text, nullable=False)
+    expiry_date: Mapped[date] = mapped_column(Date, nullable=False)
+    scheduled_date: Mapped[date] = mapped_column(Date, nullable=False)
+    expiry_cycle: Mapped[str] = mapped_column(Text, nullable=False)
+    is_holiday_adjusted: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    adjustment_reason: Mapped[str | None] = mapped_column(Text, nullable=True)
+    source_circular_ref: Mapped[str | None] = mapped_column(Text, nullable=True)
+    verification_status: Mapped[str] = mapped_column(
+        Text, nullable=False, default="VERIFIED", server_default="VERIFIED"
+    )
+
+    __table_args__ = (
+        CheckConstraint(
+            "expiry_cycle IN ('WEEKLY', 'MONTHLY', 'QUARTERLY')",
+            name="ck_expiry_cal_cycle",
+        ),
+        UniqueConstraint(
+            "venue", "base_symbol", "expiry_date", "expiry_cycle", name="uq_expiry_calendar_key"
+        ),
+    )
+
+
+class StrikeSchemeModel(Base):
+    """Effective-dated exchange strike interval & strike-generation rules."""
+
+    __tablename__ = "strike_schemes"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    venue: Mapped[str] = mapped_column(Text, nullable=False)
+    base_symbol: Mapped[str] = mapped_column(Text, nullable=False)
+    expiry_cycle: Mapped[str] = mapped_column(Text, nullable=False)
+    effective_from: Mapped[date] = mapped_column(Date, nullable=False)
+    effective_to: Mapped[date | None] = mapped_column(Date, nullable=True)
+    strike_interval: Mapped[Decimal] = mapped_column(Numeric(18, 4), nullable=False)
+    itm_count: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    atm_count: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
+    otm_count: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    milestone_interval: Mapped[Decimal | None] = mapped_column(Numeric(18, 4), nullable=True)
+    source_circular_ref: Mapped[str | None] = mapped_column(Text, nullable=True)
+    verification_status: Mapped[str] = mapped_column(
+        Text, nullable=False, default="VERIFIED", server_default="VERIFIED"
+    )
+    notes: Mapped[str] = mapped_column(Text, nullable=False, default="", server_default="")
+
+    __table_args__ = (
+        CheckConstraint("strike_interval > 0", name="ck_strike_scheme_interval_pos"),
+        CheckConstraint(
+            "expiry_cycle IN ('WEEKLY', 'MONTHLY', 'QUARTERLY')",
+            name="ck_strike_scheme_cycle",
+        ),
+        UniqueConstraint(
+            "venue", "base_symbol", "expiry_cycle", "effective_from", name="uq_strike_scheme_key"
+        ),
+    )
+
+
+class FuturesOptionsLinkModel(Base):
+    """Explicit linkage between underlying, matched futures contract, and CE/PE strikes."""
+
+    __tablename__ = "futures_options_links"
+
+    link_id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
+    underlying_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid, ForeignKey("instruments.instrument_id"), nullable=False
+    )
+    expiry_date: Mapped[date] = mapped_column(Date, nullable=False)
+    expiry_cycle: Mapped[str] = mapped_column(Text, nullable=False)
+    strike_price: Mapped[Decimal] = mapped_column(Numeric(18, 4), nullable=False)
+    futures_instrument_id: Mapped[uuid.UUID | None] = mapped_column(
+        Uuid, ForeignKey("instruments.instrument_id"), nullable=True
+    )
+    ce_instrument_id: Mapped[uuid.UUID | None] = mapped_column(
+        Uuid, ForeignKey("instruments.instrument_id"), nullable=True
+    )
+    pe_instrument_id: Mapped[uuid.UUID | None] = mapped_column(
+        Uuid, ForeignKey("instruments.instrument_id"), nullable=True
+    )
+    verification_status: Mapped[str] = mapped_column(
+        Text, nullable=False, default="VERIFIED", server_default="VERIFIED"
+    )
+
+    __table_args__ = (
+        CheckConstraint(
+            "expiry_cycle IN ('WEEKLY', 'MONTHLY', 'QUARTERLY')",
+            name="ck_fo_link_expiry_cycle",
+        ),
+        UniqueConstraint(
+            "underlying_id",
+            "expiry_date",
+            "expiry_cycle",
+            "strike_price",
+            name="uq_fo_link_strike_key",
+        ),
+    )
 
 
 class DataSourceModel(Base):

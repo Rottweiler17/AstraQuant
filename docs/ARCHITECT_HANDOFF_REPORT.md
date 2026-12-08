@@ -6,7 +6,44 @@ This document maintains a structured, copy-paste-ready engineering status report
 
 ---
 
-## Latest Report — Sprint 2: Final Principal Architect Review Corrections Implemented & Verified
+## Latest Report — Sprint 3A: NSE Futures & Options Reference Verification & Contract Master Foundation
+
+```markdown
+# AstraQuant — Sprint 3A Acceptance & Handoff Report
+Date: 2026-12-08 | Phase: Sprint 3A (Contract Master & Discovery Completed) | Status: STOPPED FOR PRINCIPAL ARCHITECT REVIEW BEFORE SPRINT 3B
+
+## 1. Summary of Deliverables
+1. **Official Reference Verification (`docs/REFERENCE_REGISTER.md`):**
+   - Verified SEBI circular `SEBI/HO/MRD/TPD/P/CIR/2024/132` (`2024-10-01`) and NSE F&O circulars: `NSE/FAOP/64625` (`NIFTY 75`, `BANKNIFTY 30`, effective `2024-11-20`), `NSE/FAOP/67372` (`BANKNIFTY 35`, effective `2025-04-25`), `NSE/FAOP/70616` (`NIFTY 65`, `BANKNIFTY 30`, effective `2025-10-28` EOD / `2025-12-31` full transition), `NSE/FAOP/64506` (`BANKNIFTY` weekly discontinuation), `NSE/FAOP/68589`/`68685`/`68747` (Tuesday expiry alignment effective `2025-09-01` with preceding-trading-day holiday rule), `NSE/FAOP/67135` (`FUTIDX` tiered tick slabs `0.05`/`0.10`/`0.20` and `OPTIDX` `0.05` effective `2025-04-15`), `NSE/FAOP/55756` (strike scheme), and `NEATFO` `contract.txt` (`NSETEST` filtering).
+   - Recorded pre-`2024-11-20` lot sizes, pre-`2025-09-01` `BANKNIFTY` expiry transitions, historical holidays, and intermediate tick/strike circulars explicitly as `UNVERIFIED` gaps (`REF-GAP-001`..`003`), while retaining RBI 91-day T-Bill (`REF-RATE-001`) and FBIL Overnight MIBOR (`REF-RATE-002`) strictly as pending Sprint 3B dependencies.
+2. **Domain Contracts & Database Migration (`20261208_0006`):**
+   - Added Sprint 3A domain models (`backend/app/domain/contracts.py`, `enums.py`) and Alembic migration `20261208_0006` adding provenance fields plus `tick_size_history`, `contract_specifications`, `expiry_calendar`, `strike_schemes`, and `futures_options_links`.
+3. **Contract Master Ingestion, Discovery & Option-Chain Scanner (`backend/app/services/`):**
+   - `contract_master.py`: `seed_nse_reference_rules`, path-traversal-guarded `ingest_master_file`, `NEATFO` parser filtering `NSETEST`, immutable historical `instrument_snapshots` persistence (`ImmutableBatchConflictError` on conflicting replay), and F&O linkages.
+   - `contract_discovery.py`: Point-in-time historical lot/tick/spec resolution, `CURRENT`/`NEXT`/`FAR`/`EXPIRED` futures roles, holiday expiry adjustment, strict master-only `ATM ± N` option strike filtering (`ce_contracts` / `pe_contracts`), and explicit `unavailable_reasons`.
+   - `option_chain_scanner.py`: Capability- & entitlement-gated `1m`/`5m`/sub-minute scanner returning timestamps, bid/ask/LTP, volume, OI, historical lot size, QA status, and source provenance with zero Greeks, IV, or signal computation.
+4. **Read-Only APIs & Next.js UI:**
+   - Mounted `/api/v1/contracts/underlyings`, `/discover`, `/futures`, `/rules`, and `/option-chain/scan` in `backend/app/api/v1/contracts.py`.
+   - Added `/contracts` (`ContractCoveragePanel.tsx`) and navigation link in `AppShell.tsx`.
+
+## 2. Verification & Observed Outputs
+- **Backend Automated Suite:** `uv run pytest -q` -> `59 passed, 1 warning in 13.36s` (`tests/test_sprint3a_contract_master.py`, `tests/test_sprint3a_discovery_and_scanner.py`, plus all Sprint 1/2 suites); `uv run ruff check .` -> `All checks passed!`; `uv run mypy backend` -> `Success: no issues found in 49 source files`.
+- **Frontend Automated Suite:** `npm run typecheck` (`tsc --noEmit`) -> Exit `0`; `npm run lint` -> Exit `0`; `npm test` (`vitest run`) -> `Test Files 1 passed (1)`, `Tests 7 passed (7)`; `npm run build` (`next build`) -> Exit `0`, `8/8` static pages including `/contracts`.
+- **Live PostgreSQL / TimescaleDB Verification (`5433 -> 5432`):**
+  - `uv run alembic upgrade head` -> `20261208_0006 (head)`.
+  - `seed_nse_reference_rules` seeded `24` verified rule rows and marked Sprint 2 synthetic placeholders `UNVERIFIED`.
+  - Live `TestClient(create_app())`: `GET /api/v1/contracts/underlyings` -> `200 ['BANKNIFTY', 'NIFTY']`; `GET /api/v1/contracts/rules?base_symbol=NIFTY&as_of_date=2026-01-15` -> `200 65 TUESDAY`; `GET /api/v1/contracts/rules?base_symbol=NIFTY&as_of_date=2025-12-15` -> `200 75 TUESDAY`.
+
+## 3. Requested Next Step
+Review Sprint 3A implementation, reference verification register, tests, and `D:\Trading\AstraQuant_Sprint3A.zip`, issue Sprint 3A sign-off, and authorize **Sprint 3B**.
+```
+
+---
+
+## Archive — Sprint 2, Sprint 1 & Sprint 0 Reports
+
+<details>
+<summary>2026-12-08 — Sprint 2 Report</summary>
 
 ```markdown
 # AstraQuant — Sprint 2 Final Principal Architect Correction Report
@@ -57,6 +94,8 @@ All four remaining Principal Architect review findings have been implemented and
 ## 4. Requested Next Step
 Review the updated Sprint 2 implementation, regression tests, documentation, and `D:\Trading\AstraQuant_Sprint2.zip`, issue Sprint 2 sign-off, and authorize **Sprint 3**.
 ```
+
+</details>
 
 ---
 

@@ -1,10 +1,28 @@
-"""Canonical Sprint 1 & Sprint 2 domain contracts."""
+"""Canonical Sprint 1, Sprint 2 & Sprint 3A domain contracts."""
 
 from backend.app.core.exceptions import CapabilityError
 from backend.app.domain.capabilities import (
     DataCapabilityProfile,
     FeatureCapability,
     ProviderEntitlement,
+)
+from backend.app.domain.contracts import (
+    AtmResolution,
+    ContractDiscoveryResult,
+    ContractSpecificationRule,
+    DerivativeContractSpec,
+    ExpiryCalendarEntry,
+    FuturesContractSpec,
+    FuturesOptionsLinkage,
+    InstrumentMasterSnapshotRecord,
+    LotSizeRevision,
+    MasterIngestionSummary,
+    OptionChainScanResult,
+    OptionChainScanRow,
+    OptionsContractSpec,
+    StrikeSchemeRule,
+    TickSizeRule,
+    UnderlyingIndexSpec,
 )
 from backend.app.domain.enums import (
     AggressorClassification,
@@ -16,6 +34,8 @@ from backend.app.domain.enums import (
     EntitlementVerificationStatus,
     ExecutionMode,
     ExpiryCycle,
+    FuturesSeriesRole,
+    VerificationStatus,
 )
 from backend.app.domain.instruments import InstrumentId, OptionChainCadence
 from backend.app.domain.market_data import (
@@ -33,25 +53,43 @@ __all__ = [
     "AggressorClassification",
     "AggressorInferenceMethod",
     "AssetClass",
+    "AtmResolution",
     "BBOQuoteRecord",
     "CapabilityError",
     "CapabilityTier",
+    "ContractDiscoveryResult",
+    "ContractSpecificationRule",
     "ContractType",
     "DataCapabilityProfile",
     "DataQualityFlag",
+    "DerivativeContractSpec",
     "EntitlementApprovalStatus",
     "EntitlementVerificationStatus",
     "ExecutionMode",
+    "ExpiryCalendarEntry",
     "ExpiryCycle",
     "FeatureCapability",
+    "FuturesContractSpec",
+    "FuturesOptionsLinkage",
+    "FuturesSeriesRole",
     "InstrumentId",
+    "InstrumentMasterSnapshotRecord",
     "L2DepthSnapshotRecord",
     "L3OrderEventRecord",
+    "LotSizeRevision",
+    "MasterIngestionSummary",
     "OHLCVRecord",
     "OptionChainCadence",
+    "OptionChainScanResult",
+    "OptionChainScanRow",
     "OptionChainSnapshotRecord",
+    "OptionsContractSpec",
     "ProviderEntitlement",
+    "StrikeSchemeRule",
+    "TickSizeRule",
     "TickTradeRecord",
+    "UnderlyingIndexSpec",
+    "VerificationStatus",
     "VirtualOnly",
     "assert_virtual_only",
 ]

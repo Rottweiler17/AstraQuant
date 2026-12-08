@@ -1,7 +1,7 @@
 # TASKS.md — AstraQuant Implementation Roadmap & Sprint Tracker
 
-**Current Phase:** Sprint 2 — Vendor-Independent Data Layer, Parquet/DuckDB & Frontend Shell *(Implemented & Verified — Awaiting Principal Architect Sign-Off)*  
-**Gate Status:** **STOPPED AFTER SPRINT 2** *(Do not begin Sprint 3 until Principal Architect reviews Sprint 2 and authorizes Sprint 3.)*  
+**Current Phase:** Sprint 3A — NSE F&O Reference Verification & Contract Master Foundation *(Implemented & Verified — Awaiting Principal Architect Sign-Off)*  
+**Gate Status:** **STOPPED AFTER SPRINT 3A** *(Do not begin Sprint 3B Quant/Pricing/IV/Greeks or Sprint 4 Order-Flow until Principal Architect reviews and authorizes Sprint 3B.)*  
 **Authoritative Architecture:** [docs/MASTER_ARCHITECTURE.md](docs/MASTER_ARCHITECTURE.md)
 
 ---
@@ -53,7 +53,7 @@
 
 ---
 
-## Sprint 2: Vendor-Independent Data Layer, Parquet/DuckDB & Frontend Shell *(Review Corrections Applied — Stopped for Review)*
+## Sprint 2: Vendor-Independent Data Layer, Parquet/DuckDB & Frontend Shell *(Approved)*
 
 - [x] Vendor-independent `MarketDataPort` and deterministic file/Parquet/CSV adapter (`LocalFileMarketDataAdapter`) with distinct `ProviderEntitlement` enforcement on storage (`permitted_storage`) and API display (`permitted_display`)
 - [x] Canonical `OHLCVRecord` & `OptionChainSnapshotRecord` (`1m` baseline; `5m` and sub-minute `<60s` schema & Parquet/TimescaleDB routing), strict option `CE`/`PE` & `L2` book validation, and explicit `option_chain_available` / `supported_option_chain_cadences_sec` capability verification (never inferred from tier) on ingestion & reads
@@ -64,15 +64,25 @@
 - [x] Read-only capability- and entitlement-gated API endpoints (`/api/v1/data-health`, `/data-capabilities`, `/instruments`, `/market-data/ohlcv`, `/market-data/option-chain`, `/market-data/datasets/{source_id}/preview`)
 - [x] Next.js App Router + strict TypeScript + Tailwind CSS terminal shell (`Data Health`, `Capability Coverage` showing distinct verification vs contractual approval, option-chain cadences & stream-scoped gap alerts, `Instrument Master Explorer`) backed by live APIs and Vitest unit tests
 - [x] Sprint 2 architectural specifications (`MARKET_DATA_PORT_SPECIFICATION.md`, `DATA_QUALITY_SPECIFICATION.md`, `PARQUET_DUCKDB_STORAGE.md`, `FRONTEND_ARCHITECTURE.md`, `SPRINT2_ACCEPTANCE_REPORT.md`)
-- [ ] **GATE:** Principal Architect Sprint 2 sign-off & Sprint 3 authorization.
+- [x] **GATE:** Principal Architect Sprint 2 sign-off & Sprint 3A authorization.
 
 ---
 
-## Downstream Backlog (Sprints 3–9)
+## Sprint 3A: NSE F&O Reference Verification & Contract Master Foundation *(Implemented — Stopped for Review)*
 
-### Sprint 3: Futures/Options Coverage & Quantitative Core
-*(Depends on: Sprint 2 + verified NSE reference seeds)*
-- [ ] NIFTY/BANKNIFTY futures & options contract discovery, `1m` baseline option-chain snapshots (`5m`/sub-minute ready), F&O linkage
+- [x] Verify official NSE & SEBI circulars (`NSE/FAOP/64625`, `NSE/FAOP/67372`, `NSE/FAOP/70616`, `NSE/FAOP/64506`, `NSE/FAOP/68589`/`68685`/`68747`, `NSE/FAOP/67135`, `NSE/FAOP/55756`, `NEATFO` `contract.txt`, `SEBI/HO/MRD/TPD/P/CIR/2024/132`) and record explicit `UNVERIFIED` historical gaps + pending Sprint 3B rate sources in `docs/REFERENCE_REGISTER.md`
+- [x] Extend Pydantic v2 domain contracts (`backend/app/domain/contracts.py`, `enums.py`) for underlyings, specs, lot/tick/strike rules, expiry calendars, futures roles, separated `CE`/`PE` options, linkages, discovery, and capability-gated option-chain scanner
+- [x] Add Alembic migration `20261208_0006` (`tick_size_history`, `contract_specifications`, `expiry_calendar`, `strike_schemes`, `futures_options_links`, plus provenance columns) verified across SQLite roundtrip and live PostgreSQL/TimescaleDB
+- [x] Implement `ContractMasterIngestionService` (`NEATFO` `NSETEST` filtering, path-traversal guard, immutable historical snapshots), `ContractDiscoveryService` (`CURRENT`/`NEXT`/`EXPIRED` futures, holiday expiry adjustment, strict master-only `ATM ± N`), and `OptionChainScannerService`
+- [x] Add read-only `/api/v1/contracts/*` FastAPI endpoints and `/contracts` Next.js/TypeScript panel backed strictly by live APIs
+- [ ] **GATE:** Principal Architect Sprint 3A sign-off & Sprint 3B authorization.
+
+---
+
+## Downstream Backlog (Sprints 3B–9)
+
+### Sprint 3B: Quantitative Core & Volatility/Greeks Engine
+*(Depends on: Sprint 3A sign-off & historical RBI T-Bill / FBIL MIBOR ingestion)*
 - [ ] Black-76/BSM pricer, IV solver, Greeks, stats (ADF/KPSS, OLS/HAC, factors), Hurst (R/S + DFA), Monte Carlo, VaR/ES
 
 ### Sprint 4: Order-Flow Core (`L1`+) — Footprint, Volume Profile & Delta/CVD

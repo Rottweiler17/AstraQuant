@@ -1,6 +1,6 @@
 # AstraQuant — Data Requirements Specification
 
-**Status:** Draft (Consolidated Sprint 0 — Awaiting Architect Sign-Off)  
+**Status:** Updated through Sprint 3A (`20261208_0006`; Sprint 0, Sprint 1 & Sprint 2 Approved; Sprint 3A Reference & Contract Master Implemented)  
 **Scope:** Feature-to-Data Contracts, Four-Tier Capabilities (`OHLCV`, `L1`, `L2`, `L3`), Option-Chain Cadence Baseline, and Data Quality Rules
 
 ---
@@ -45,9 +45,9 @@ Every dataset distinguishes:
 ## 4. NSE NIFTY & BANKNIFTY Historical Integrity
 
 - **Zero Survivorship Bias:** Archive all expired weekly and monthly contracts alongside active contracts.
-- **Point-in-Time Metadata:** Load effective `lot_size` from `lot_size_history` and historical expiry dates from official NSE circulars—never backfill current lot sizes onto past dates or hardcode expiry/lot/tick values.
-- **Dual Timestamps & Timezones:** Store `ts_exchange_utc` and `ts_receipt_utc` in UTC; map to `Asia/Kolkata` only for session classification (pre-open 09:00–09:08, continuous 09:15–15:30) and UI display.
-- **Pricing Reference:** Use matched-expiry futures or put-call-parity synthetic forward $F$ + historical RBI T-Bill/MIBOR risk-free curve (`macro_rates`) for Black-76 IV/Greeks.
+- **Historical Lot-Size Provenance (Sprint 3A Verified):** Effective `lot_size_history` revisions are seeded from verified NSE circulars (`NSE/FAOP/64625`: `NIFTY 75` / `BANKNIFTY 30` effective `2024-11-20`; `NSE/FAOP/67372`: `BANKNIFTY 35` effective `2025-04-25`; `NSE/FAOP/70616`: `NIFTY 65` / `BANKNIFTY 30` effective `2025-10-28` EOD / `2025-12-31` full transition). Pre-`2024-11-20` circular details are explicitly marked `UNVERIFIED`.
+- **Historical Expiry & Tick/Strike Provenance:** `NSE/FAOP/64506` (`BANKNIFTY` weekly discontinuation after `2024-11-13`), `NSE/FAOP/68589` / `68685` / `68747` (Tuesday expiry alignment effective `2025-09-01` with preceding-trading-day holiday rule), `NSE/FAOP/67135` (`FUTIDX` tiered tick size `0.05`/`0.10`/`0.20` and `OPTIDX` `0.05` effective `2025-04-15`), `NSE/FAOP/55756` (`BANKNIFTY` strike scheme), and `NEATFO` `contract.txt` (`NSETEST` filtering). See `docs/REFERENCE_REGISTER.md`.
+- **Pricing Reference (Deferred to Sprint 3B):** Use matched-expiry futures or put-call-parity synthetic forward $F$ + historical RBI T-Bill/MIBOR risk-free curve (`macro_rates`) for Black-76 IV/Greeks (zero pricing math or Greeks computed in Sprint 3A).
 
 ---
 

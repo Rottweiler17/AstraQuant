@@ -1,6 +1,6 @@
 # AstraQuant — Database & Storage Schema
 
-**Status:** Implemented through Sprint 2 (`20261208_0004`; Sprint 0 & Sprint 1 Approved, Sprint 2 Awaiting Final Acceptance; Sprint 3+ Target Schema)  
+**Status:** Implemented through Sprint 3A (`20261208_0006`; Sprint 0, Sprint 1 & Sprint 2 Approved; Sprint 3A Awaiting Final Acceptance; Sprint 3B+ Target Schema)  
 **Storage Engines:** PostgreSQL + TimescaleDB (Relational, Metadata, Capability Profiles, Aggregated Series, Virtual Ledger) & Apache Parquet + DuckDB (High-Density Ticks, L2 Depth Snapshots, L3 Order Events, Sub-Minute Option Chains)  
 **Migrations:** Alembic (for all PostgreSQL/TimescaleDB DDL)
 
@@ -48,6 +48,9 @@ CREATE TABLE instrument_snapshots (
     provider_token      TEXT,
     lot_size            INTEGER NOT NULL CHECK (lot_size > 0),
     tick_size           NUMERIC(18, 8) NOT NULL,
+    source_sha256       TEXT,
+    source_reference    TEXT,
+    verification_status TEXT NOT NULL DEFAULT 'VERIFIED',
     metadata_json       JSONB NOT NULL DEFAULT '{}'::JSONB,
     UNIQUE (instrument_id, as_of_date, provider_id)
 );
@@ -61,7 +64,9 @@ CREATE TABLE derivatives_contracts (
     strike_price        NUMERIC(18, 4),            -- NULL for FUT
     exercise_style      TEXT NOT NULL DEFAULT 'EUROPEAN',
     listing_date        DATE,
-    is_expired          BOOLEAN NOT NULL DEFAULT FALSE
+    is_expired          BOOLEAN NOT NULL DEFAULT FALSE,
+    source_reference    TEXT,
+    verification_status TEXT NOT NULL DEFAULT 'VERIFIED'
 );
 
 CREATE TABLE lot_size_history (
@@ -72,7 +77,88 @@ CREATE TABLE lot_size_history (
     effective_to        DATE,                      -- NULL if current
     lot_size            INTEGER NOT NULL CHECK (lot_size > 0),
     source_circular_ref TEXT,
+    verification_status TEXT NOT NULL DEFAULT 'VERIFIED',
+    notes               TEXT NOT NULL DEFAULT '',
     UNIQUE (venue, base_symbol, effective_from)
+);
+
+CREATE TABLE tick_size_history (
+    id                   BIGSERIAL PRIMARY KEY,
+    venue                TEXT NOT NULL,
+    base_symbol          TEXT NOT NULL,
+    contract_type        TEXT NOT NULL CHECK (contract_type IN ('FUT', 'CE', 'PE', 'OPT')),
+    effective_from       DATE NOT NULL,
+    effective_to         DATE,
+    min_underlying_level NUMERIC(18, 4) NOT NULL DEFAULT 0,
+    max_underlying_level NUMERIC(18, 4),
+    tick_size            NUMERIC(18, 8) NOT NULL CHECK (tick_size > 0),
+    source_circular_ref  TEXT,
+    verification_status  TEXT NOT NULL DEFAULT 'VERIFIED',
+    notes                TEXT NOT NULL DEFAULT '',
+    UNIQUE (venue, base_symbol, contract_type, effective_from, min_underlying_level)
+);
+
+CREATE TABLE contract_specifications (
+    id                      BIGSERIAL PRIMARY KEY,
+    venue                   TEXT NOT NULL,
+    base_symbol             TEXT NOT NULL,
+    effective_from          DATE NOT NULL,
+    effective_to            DATE,
+    expiry_weekday          TEXT NOT NULL,
+    holiday_adjustment_rule TEXT NOT NULL DEFAULT 'PRECEDING_TRADING_DAY',
+    weekly_enabled          BOOLEAN NOT NULL DEFAULT TRUE,
+    monthly_enabled         BOOLEAN NOT NULL DEFAULT TRUE,
+    quarterly_enabled       BOOLEAN NOT NULL DEFAULT TRUE,
+    exercise_style          TEXT NOT NULL DEFAULT 'EUROPEAN',
+    source_circular_ref     TEXT NOT NULL,
+    verification_status     TEXT NOT NULL DEFAULT 'VERIFIED',
+    notes                   TEXT NOT NULL DEFAULT '',
+    UNIQUE (venue, base_symbol, effective_from)
+);
+
+CREATE TABLE expiry_calendar (
+    id                  BIGSERIAL PRIMARY KEY,
+    venue               TEXT NOT NULL,
+    base_symbol         TEXT NOT NULL,
+    expiry_date         DATE NOT NULL,
+    scheduled_date      DATE NOT NULL,
+    expiry_cycle        TEXT NOT NULL CHECK (expiry_cycle IN ('WEEKLY', 'MONTHLY', 'QUARTERLY')),
+    is_holiday_adjusted BOOLEAN NOT NULL DEFAULT FALSE,
+    adjustment_reason   TEXT,
+    source_circular_ref TEXT,
+    verification_status TEXT NOT NULL DEFAULT 'VERIFIED',
+    UNIQUE (venue, base_symbol, expiry_date, expiry_cycle)
+);
+
+CREATE TABLE strike_schemes (
+    id                  BIGSERIAL PRIMARY KEY,
+    venue               TEXT NOT NULL,
+    base_symbol         TEXT NOT NULL,
+    expiry_cycle        TEXT NOT NULL CHECK (expiry_cycle IN ('WEEKLY', 'MONTHLY', 'QUARTERLY')),
+    effective_from      DATE NOT NULL,
+    effective_to        DATE,
+    strike_interval     NUMERIC(18, 4) NOT NULL CHECK (strike_interval > 0),
+    itm_count           INTEGER,
+    atm_count           INTEGER NOT NULL DEFAULT 1,
+    otm_count           INTEGER,
+    milestone_interval  NUMERIC(18, 4),
+    source_circular_ref TEXT,
+    verification_status TEXT NOT NULL DEFAULT 'VERIFIED',
+    notes               TEXT NOT NULL DEFAULT '',
+    UNIQUE (venue, base_symbol, expiry_cycle, effective_from)
+);
+
+CREATE TABLE futures_options_links (
+    link_id               UUID PRIMARY KEY,
+    underlying_id         UUID NOT NULL REFERENCES instruments(instrument_id),
+    expiry_date           DATE NOT NULL,
+    expiry_cycle          TEXT NOT NULL CHECK (expiry_cycle IN ('WEEKLY', 'MONTHLY', 'QUARTERLY')),
+    strike_price          NUMERIC(18, 4) NOT NULL,
+    futures_instrument_id UUID REFERENCES instruments(instrument_id),
+    ce_instrument_id      UUID REFERENCES instruments(instrument_id),
+    pe_instrument_id      UUID REFERENCES instruments(instrument_id),
+    verification_status   TEXT NOT NULL DEFAULT 'VERIFIED',
+    UNIQUE (underlying_id, expiry_date, expiry_cycle, strike_price)
 );
 
 CREATE TABLE exchange_sessions (

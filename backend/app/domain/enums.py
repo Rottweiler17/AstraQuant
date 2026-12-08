@@ -77,3 +77,19 @@ class ExecutionMode(StrEnum):
     """Execution mode locked exclusively to virtual simulation."""
 
     VIRTUAL_ONLY = "VIRTUAL_ONLY"
+
+
+class VerificationStatus(StrEnum):
+    """Reference/provenance verification status for regulatory rules and contracts."""
+
+    VERIFIED = "VERIFIED"
+    UNVERIFIED = "UNVERIFIED"
+
+
+class FuturesSeriesRole(StrEnum):
+    """Relative maturity role of a futures contract at an as-of timestamp."""
+
+    CURRENT = "CURRENT"
+    NEXT = "NEXT"
+    FAR = "FAR"
+    EXPIRED = "EXPIRED"

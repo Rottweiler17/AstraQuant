@@ -1,35 +1,55 @@
 # AstraQuant — Reference Register
 
-**Purpose:** Centralized, auditable register for all external technical references—videos, GitHub repositories, academic PDFs, exchange circulars, and vendor API specifications—used to inform AstraQuant's quantitative models, order-flow algorithms, and market rules.
+**Purpose:** Centralized, auditable register for all external technical references—regulatory circulars, exchange specifications, official benchmark rates, academic PDFs, videos, and vendor API specifications—used to inform AstraQuant's quantitative models, contract master, order-flow algorithms, and market rules.
 
-> **Integrity Rule:** Only record verified references actually reviewed by the team. Never fabricate URLs, paper citations, or circular numbers. Mark unverified items as `PENDING_VERIFICATION`.
+> **Integrity Rule:** Only record verified references actually reviewed against official portals or authoritative primary documents. Never fabricate URLs, paper citations, circular numbers, or historical effective values. Explicitly mark any missing or unverified historical item as `UNVERIFIED` or `PENDING_VERIFICATION` with the exact gap recorded.
 
 ---
 
 ## 1. Entry Schema
 
 Every entry added to this register must include:
-- **ID:** Unique identifier (`REF-VID-001`, `REF-PDF-001`, `REF-REPO-001`, `REF-EXCH-001`, `REF-VEND-001`)
-- **Title / Subject:** Exact title and author/organization
-- **Location:** Verified URL or local archive path (do not commit copyrighted PDFs to Git)
-- **Domain:** `Order-Flow` | `Derivatives/Options` | `Quant/Stats` | `Backtesting/ML` | `NSE Market Rules` | `Architecture`
-- **Status:** `PENDING_REVIEW` | `VERIFIED` | `DEPRECATED`
-- **Key Takeaways & Decisions:** Formulas, edge cases, or constraints adopted
-- **Linked Docs/ADRs:** e.g., `ORDERFLOW_SPECIFICATION.md`, `ADR-002`
+- **ID:** Unique identifier (`REF-EXCH-*`, `REF-REG-*`, `REF-RATE-*`, `REF-VID-*`, `REF-PDF-*`, `REF-REPO-*`, `REF-VEND-*`)
+- **Title / Subject:** Exact circular/document title and issuing authority
+- **Location:** Verified official portal or archive path (never commit licensed/copyrighted dumps to Git)
+- **Domain:** `Order-Flow` | `Derivatives/Options` | `Quant/Stats` | `Backtesting/ML` | `NSE Market Rules` | `Research Rates` | `Architecture`
+- **Status:** `VERIFIED` | `UNVERIFIED` | `PENDING_VERIFICATION` | `PENDING_ENTRY` | `DEPRECATED`
+- **Key Takeaways & Decisions:** Rules, formulas, effective dates, edge cases, or unverified historical gaps
+- **Linked Docs/ADRs:** e.g., `DATA_REQUIREMENTS.md`, `DATABASE_SCHEMA.md`, `ORDERFLOW_SPECIFICATION.md`
 
 ---
 
-## 2. Exchange Circulars & Market Microstructure Specifications
+## 2. Regulatory & Exchange Circulars (`VERIFIED` in Sprint 3A + Pending Downstream Placeholders)
 
-| ID | Title / Circular | Source | Domain | Status | Notes / Linked Docs |
+| ID | Title / Circular | Source & Verified Portal | Domain | Status | Effective Rules, Provenance & Recorded Gaps |
 | :--- | :--- | :--- | :--- | :--- | :--- |
-| `REF-EXCH-001` | *Placeholder — NSE NIFTY & BANKNIFTY Contract Specifications & Lot-Size Revision Circulars* | NSE India (Official Circulars) | NSE Market Rules | `PENDING_ENTRY` | Required before Sprint 1 `lot_size_history` seed (`DATA_REQUIREMENTS.md`) |
-| `REF-EXCH-002` | *Placeholder — NSE Tick-by-Tick (TBT) / Market Data Protocol Specification* | NSE Data & Analytics (DotEx) | Order-Flow / Data | `PENDING_ENTRY` | Verify exact message fields (`L3_MBO` vs `L2_MBP`) if TBT data is licensed |
-| `REF-EXCH-003` | *Placeholder — NSE Clearing Margin & Statutory Charges Schedule (STT, Stamp Duty, Exchange Fees)* | NSE / SEBI | Virtual Cost Model | `PENDING_ENTRY` | Required before Sprint 6 virtual cost simulator |
+| `REF-REG-001` | **SEBI/HO/MRD/TPD/P/CIR/2024/132** (Dated `2024-10-01`) — *Measures to Strengthen Equity Index Derivatives Framework for Increased Investor Protection and Market Stability* | SEBI (`https://www.sebi.gov.in`) | NSE Market Rules | `VERIFIED` | Phased enforcement: (1) Minimum contract value at introduction raised to INR 15-20 lakh & weekly benchmark index options rationalized to one benchmark index per exchange + `+2%` short-option ELM on expiry day effective `2024-11-20`; (2) Upfront option premium collection & calendar-spread removal on expiry day effective `2025-02-01`; (3) Intraday monitoring of index derivative position limits effective `2025-04-01`. Linked: `DATA_REQUIREMENTS.md`. |
+| `REF-EXCH-001A` | **NSE/FAOP/64625** (Dated `2024-10-18`) — *Revision in Market Lot Size of Index Derivatives* | NSE India Circulars (`https://www.nseindia.com/resources/exchange-communication-circulars`) | NSE Market Rules | `VERIFIED` | Pursuant to `SEBI/HO/MRD/TPD/P/CIR/2024/132`, effective `2024-11-20` for new weekly/monthly contracts and existing series rollovers: `NIFTY` lot size `25 -> 75`; `BANKNIFTY` lot size `15 -> 30`. Transition details for existing long-dated series governed by circular text. Linked: `lot_size_history`, `contract_specifications`. |
+| `REF-EXCH-001B` | **NSE/FAOP/67372** (April 2025) — *Periodic Review of Index Derivatives Lot Size (`BANKNIFTY`)* | NSE India Circulars (`https://www.nseindia.com/resources/exchange-communication-circulars`) | NSE Market Rules | `VERIFIED` | Periodic review revision effective `2025-04-25`: `BANKNIFTY` market lot revised `30 -> 35`. Linked: `lot_size_history`. |
+| `REF-EXCH-001C` | **NSE/FAOP/70616** (Dated `2025-10-03`) — *Revision in Market Lot Size of Index Derivatives* | NSE India Circulars (`https://www.nseindia.com/resources/exchange-communication-circulars`) | NSE Market Rules | `VERIFIED` | Based on September 2025 average underlying index levels: effective `2025-10-28` EOD (existing weekly/monthly series expiring through `2025-12-30` keep prior lots; quarterly/half-yearly adjust on `2025-12-30` EOD for January 2026+ series): `NIFTY` `75 -> 65`; `BANKNIFTY` `35 -> 30`. Linked: `lot_size_history`. |
+| `REF-EXCH-001D` | **NSE/FAOP/64506** (October 2024) — *Discontinuation of Weekly Index Derivatives (`BANKNIFTY`)* | NSE India Circulars (`https://www.nseindia.com/resources/exchange-communication-circulars`) | NSE Market Rules | `VERIFIED` | Under SEBI weekly rationalization (`SEBI/HO/MRD/TPD/P/CIR/2024/132`), discontinued `BANKNIFTY` weekly options after the final weekly expiry on `2024-11-13`, retaining `BANKNIFTY` monthly and quarterly expiries while retaining `NIFTY` weekly options as NSE's benchmark index weekly contract. Linked: `expiry_calendar`, `contract_specifications`. |
+| `REF-EXCH-001E` | **NSE/FAOP/68589**, **NSE/FAOP/68685**, **NSE/FAOP/68747** (June 2025) — *Alignment of Expiry Day to Tuesday (`NIFTY` & `BANKNIFTY`)* | NSE India Circulars (`https://www.nseindia.com/resources/exchange-communication-circulars`) | NSE Market Rules | `VERIFIED` | Aligned NSE index derivatives expiry day to **Tuesday** effective `2025-09-01` (`NIFTY` weekly/monthly/quarterly/half-yearly to Tuesday / last Tuesday; `BANKNIFTY` monthly/quarterly to last Tuesday; contracts expiring `<= 2025-08-31` kept prior schedule). **Holiday rule:** If Tuesday is an exchange trading holiday, expiry moves to the immediately preceding trading day. Linked: `expiry_calendar`, `exchange_sessions`. |
+| `REF-EXCH-001F` | **NSE/FAOP/67135** (Effective `2025-04-15`) — *Tiered Tick Size Framework for Index Futures (`FUTIDX`) & Uniform Tick for Options (`OPTIDX`)* | NSE India (`https://www.nseindia.com/products-services/equity-derivatives-contract-specification`) | NSE Market Rules | `VERIFIED` | `FUTIDX` dynamic month-end close slab rule: `0 to 15,000 -> INR 0.05`, `> 15,000 to 30,000 -> INR 0.10`, `> 30,000 -> INR 0.20` (monthly review using closing underlying level on last trading day of month). `OPTIDX` tick size remains uniform `INR 0.05`. Linked: `tick_size_history`. |
+| `REF-EXCH-001G` | **NSE/FAOP/55756** (`2023-02-24`, effective `2023-03-24`) & **NSE Options Strike Price Scheme Spec** | NSE India (`https://www.nseindia.com/products-services/equity-derivatives-contract-specification`) | NSE Market Rules | `VERIFIED` | `NSE/FAOP/55756` revised `BANKNIFTY` weekly/monthly scheme from `25-1-25` to `12-1-12` at `100` strike interval (effective `2023-03-24`). Current NSE contract specifications show `NIFTY` strike interval `50` (`35-1-35` weekly/monthly) and `BANKNIFTY` strike interval `100` (`50-1-50` monthly / `1000` quarterly `5-1-5`); exact intermediate circular numbers revising `12-1-12 -> 50-1-50` are recorded as `UNVERIFIED` below. Linked: `strike_schemes`. |
+| `REF-EXCH-001H` | **NSE NEATFO Contract Master (`contract.gz` / `contract.txt`) Specification** | NSE Extranet `/faoftp/faocommon` & NSE Protocol FAQs (`https://www.nseindia.com`) | NSE Market Rules | `VERIFIED` | Pipe-delimited (`|`) daily master starting with header `NEATFO` and version `VV.RR.SS`. Detail records carry `Token`, `InstrumentType` (`FUTIDX`, `OPTIDX`, etc.), `Symbol`, `ExpiryDate`, `StrikePrice` (NNF integer scaled by `100` for INR), `OptionType` (`CE`/`PE`/blank), `MarketLot`, `TickSize`; base epoch `1980-01-01`; records whose symbol ends in `NSETEST` (last 7 characters) are exchange test contracts and MUST be filtered out. Linked: `contract_master.py`, `instrument_snapshots`. |
+| `REF-EXCH-002` | *Placeholder — NSE Tick-by-Tick (TBT) / Market Data Protocol Specification* | NSE Data & Analytics (DotEx) | Order-Flow / Data | `PENDING_ENTRY` | Verify exact message fields (`L3_MBO` vs `L2_MBP`) before Sprint 4 if TBT data is licensed. |
+| `REF-EXCH-003` | *Placeholder — NSE Clearing Margin & Statutory Charges Schedule (STT, Stamp Duty, Exchange Fees)* | NSE / SEBI | Virtual Cost Model | `PENDING_ENTRY` | Required before Sprint 6 virtual cost simulator. |
 
 ---
 
-## 3. Academic Papers, Books & PDFs
+## 3. Unverified Historical Gaps & Pending Research-Rate Dependencies
+
+| ID | Subject / Gap | Status | Required Action & Scope Boundary |
+| :--- | :--- | :--- | :--- |
+| `REF-GAP-001` | Pre-`2024-11-20` historical `NIFTY` (`75 -> 50 -> 25`) and `BANKNIFTY` (`25 -> 15`) circular numbers and exact series-transition dates prior to `NSE/FAOP/64625` | `UNVERIFIED` | System marks pre-`2024-11-20` lot-size rules `UNVERIFIED` unless verified circular IDs or official historical `contract.txt` snapshots are imported. |
+| `REF-GAP-002` | Exact pre-`2025-09-01` `BANKNIFTY` expiry-day transition circular details (`NSE/FAOP/60011`, `NSE/FAOP/65336`, earlier 2023 Wednesday/Thursday announcements) & historical NSE holiday override dates pre-2025 | `UNVERIFIED` | Store observed/verified holiday calendar entries per exchange year; do not extrapolate unverified historical holiday adjustments. |
+| `REF-GAP-003` | Exact pre-`2025-04-15` `FUTIDX` tick-size circular ID & exact circular ID(s) modifying strike scheme counts between `NSE/FAOP/55756` (`12-1-12`) and current (`35-1-35` / `50-1-50`) | `UNVERIFIED` | Record historical `strike_schemes` and `tick_size_history` revisions with explicit `verification_status = 'UNVERIFIED'` whenever exact circular citation is missing. |
+| `REF-RATE-001` | **RBI 91-Day Treasury Bill Primary Auction Cut-Off Yield** (`https://www.rbi.org.in`) | `PENDING_VERIFICATION` *(Sprint 3B)* | Verified official benchmark source for risk-free yield in Indian F&O pricing. **Deferred strictly to Sprint 3B** (zero rate calculations or option pricing in Sprint 3A). |
+| `REF-RATE-002` | **FBIL Overnight MIBOR Benchmark** (`https://www.fbil.org.in`) | `PENDING_VERIFICATION` *(Sprint 3B)* | Verified official short-end funding/overnight benchmark source. **Deferred strictly to Sprint 3B** (zero rate calculations or option pricing in Sprint 3A). |
+
+---
+
+## 4. Academic Papers, Books & PDFs
 
 | ID | Title & Authors | Source / DOI / Path | Domain | Status | Key Concepts / Linked Docs |
 | :--- | :--- | :--- | :--- | :--- | :--- |
@@ -39,7 +59,7 @@ Every entry added to this register must include:
 
 ---
 
-## 4. Videos, Courses & Technical Walkthroughs
+## 5. Videos, Courses & Technical Walkthroughs
 
 | ID | Title & Creator | URL | Domain | Status | Key Takeaways / Linked Docs |
 | :--- | :--- | :--- | :--- | :--- | :--- |
@@ -47,7 +67,7 @@ Every entry added to this register must include:
 
 ---
 
-## 5. Open-Source Repositories & Technical Docs
+## 6. Open-Source Repositories & Technical Docs
 
 | ID | Repository / Library | URL | Domain | Status | Usage & License Notes |
 | :--- | :--- | :--- | :--- | :--- | :--- |

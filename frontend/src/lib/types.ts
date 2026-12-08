@@ -196,3 +196,215 @@ export interface OptionChainRowView {
   is_synthetic: boolean;
   storage_backend: string;
 }
+
+export type VerificationStatus = "VERIFIED" | "UNVERIFIED";
+
+export interface UnderlyingIndexSpec {
+  instrument_id: string;
+  canonical_symbol: string;
+  venue: string;
+  segment: string;
+  base_symbol: string;
+  quote_currency: string;
+  is_active: boolean;
+}
+
+export interface ContractSpecificationRule {
+  venue: string;
+  base_symbol: string;
+  effective_from: string;
+  effective_to: string | null;
+  expiry_weekday: string;
+  holiday_adjustment_rule: string;
+  weekly_enabled: boolean;
+  monthly_enabled: boolean;
+  quarterly_enabled: boolean;
+  exercise_style: string;
+  source_circular_ref: string;
+  verification_status: VerificationStatus;
+  notes: string;
+}
+
+export interface LotSizeRevision {
+  venue: string;
+  base_symbol: string;
+  effective_from: string;
+  effective_to: string | null;
+  lot_size: number;
+  source_circular_ref: string | null;
+  verification_status: VerificationStatus;
+  notes: string;
+}
+
+export interface TickSizeRule {
+  venue: string;
+  base_symbol: string;
+  contract_type: string;
+  effective_from: string;
+  effective_to: string | null;
+  min_underlying_level: string;
+  max_underlying_level: string | null;
+  tick_size: string;
+  source_circular_ref: string | null;
+  verification_status: VerificationStatus;
+  notes: string;
+}
+
+export interface StrikeSchemeRule {
+  venue: string;
+  base_symbol: string;
+  expiry_cycle: string;
+  effective_from: string;
+  effective_to: string | null;
+  strike_interval: string;
+  itm_count: number | null;
+  atm_count: number;
+  otm_count: number | null;
+  milestone_interval: string | null;
+  source_circular_ref: string | null;
+  verification_status: VerificationStatus;
+  notes: string;
+}
+
+export interface ExpiryCalendarEntry {
+  venue: string;
+  base_symbol: string;
+  expiry_date: string;
+  scheduled_date: string;
+  expiry_cycle: string;
+  is_holiday_adjusted: boolean;
+  adjustment_reason: string | null;
+  source_circular_ref: string | null;
+  verification_status: VerificationStatus;
+}
+
+export interface FuturesContractSpec {
+  instrument_id: string;
+  underlying_id: string;
+  canonical_symbol: string;
+  venue: string;
+  segment: string;
+  asset_class: string;
+  base_symbol: string;
+  contract_type: "FUT";
+  expiry_date: string;
+  expiry_cycle: string;
+  strike_price: null;
+  exercise_style: string;
+  listing_date: string | null;
+  is_expired: boolean;
+  as_of_date: string | null;
+  provider_id: string | null;
+  provider_token: string | null;
+  lot_size: number;
+  tick_size: string;
+  source_reference: string | null;
+  verification_status: VerificationStatus;
+  is_synthetic: boolean;
+  series_role: "CURRENT" | "NEXT" | "FAR" | "EXPIRED";
+}
+
+export interface OptionsContractSpec {
+  instrument_id: string;
+  underlying_id: string;
+  canonical_symbol: string;
+  venue: string;
+  segment: string;
+  asset_class: string;
+  base_symbol: string;
+  contract_type: "CE" | "PE";
+  expiry_date: string;
+  expiry_cycle: string;
+  strike_price: string;
+  exercise_style: string;
+  listing_date: string | null;
+  is_expired: boolean;
+  as_of_date: string | null;
+  provider_id: string | null;
+  provider_token: string | null;
+  lot_size: number;
+  tick_size: string;
+  source_reference: string | null;
+  verification_status: VerificationStatus;
+  is_synthetic: boolean;
+  matched_futures_symbol: string | null;
+}
+
+export interface FuturesOptionsLinkage {
+  underlying_symbol: string;
+  expiry_date: string;
+  expiry_cycle: string;
+  futures_instrument_id: string | null;
+  futures_canonical_symbol: string | null;
+  strike_price: string;
+  ce_instrument_id: string | null;
+  ce_canonical_symbol: string | null;
+  pe_instrument_id: string | null;
+  pe_canonical_symbol: string | null;
+  verification_status: VerificationStatus;
+}
+
+export interface AtmResolution {
+  reference_price: string | null;
+  reference_source: string;
+  atm_strike: string | null;
+  strike_step_used: string | null;
+  strikes_above: number;
+  strikes_below: number;
+  available_strikes_in_master: string[];
+  selected_strikes: string[];
+}
+
+export interface ContractDiscoveryResult {
+  as_of_date: string;
+  underlying: UnderlyingIndexSpec;
+  active_spec_rule: ContractSpecificationRule | null;
+  active_lot_size: LotSizeRevision | null;
+  active_tick_rules: TickSizeRule[];
+  active_strike_schemes: StrikeSchemeRule[];
+  lot_size_history: LotSizeRevision[];
+  expiry_calendar: ExpiryCalendarEntry[];
+  futures_contracts: FuturesContractSpec[];
+  available_option_expiries: string[];
+  selected_option_expiry: string | null;
+  atm_resolution: AtmResolution;
+  ce_contracts: OptionsContractSpec[];
+  pe_contracts: OptionsContractSpec[];
+  linkages: FuturesOptionsLinkage[];
+  unavailable_reasons: string[];
+}
+
+export interface OptionChainScanRow {
+  ts_exchange_utc: string;
+  ts_receipt_utc: string | null;
+  underlying_symbol: string;
+  canonical_symbol: string;
+  expiry_date: string;
+  strike_price: string;
+  contract_type: "CE" | "PE";
+  underlying_spot: string;
+  bid_px: string | null;
+  ask_px: string | null;
+  last_px: string | null;
+  volume: number | null;
+  open_interest: number | null;
+  source_id: string;
+  source_name: string;
+  cadence_sec: number;
+  data_quality_status: "CLEAN" | "DEGRADED" | "STALE" | "GAP_AFFECTED";
+  quality_notes: string;
+  historical_lot_size: number | null;
+  verification_status: VerificationStatus;
+  is_synthetic: boolean;
+}
+
+export interface OptionChainScanResult {
+  underlying_symbol: string;
+  expiry_date: string | null;
+  cadence_sec: number;
+  source_id: string | null;
+  source_name: string | null;
+  total_rows: number;
+  unavailable_reason: string | null;
+  rows: OptionChainScanRow[];
+}
