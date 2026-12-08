@@ -42,6 +42,10 @@
 | [ORDERFLOW_SPECIFICATION.md](docs/ORDERFLOW_SPECIFICATION.md) | Four-tier (`OHLCV`/`L1`/`L2`/`L3`) specs & acceptance criteria for all order-flow components |
 | [DATA_REQUIREMENTS.md](docs/DATA_REQUIREMENTS.md) | Feature-to-data contracts, `1m` baseline option-chain cadence, and QA checks |
 | [DATABASE_SCHEMA.md](docs/DATABASE_SCHEMA.md) | PostgreSQL/TimescaleDB DDL and Parquet/DuckDB archive layouts |
+| [MARKET_DATA_PORT_SPECIFICATION.md](docs/MARKET_DATA_PORT_SPECIFICATION.md) | Vendor-independent `MarketDataPort` adapter, entitlement, and capability contracts |
+| [DATA_QUALITY_SPECIFICATION.md](docs/DATA_QUALITY_SPECIFICATION.md) | Stream-isolated QA checks, sequence-gap invalidation, and explicit resynchronization |
+| [PARQUET_DUCKDB_STORAGE.md](docs/PARQUET_DUCKDB_STORAGE.md) | Multi-day Hive-partitioned Parquet immutability, batch manifests, and DuckDB queries |
+| [FRONTEND_ARCHITECTURE.md](docs/FRONTEND_ARCHITECTURE.md) | Next.js + TypeScript Data Health, Capability Coverage, and Instrument Explorer shell |
 | [RESEARCH_METHODOLOGY.md](docs/RESEARCH_METHODOLOGY.md) | Statistical rigor, options/F&O analysis, event studies, backtesting, virtual risk, ML, and validation |
 | [DATA_ENTITLEMENTS_AND_COMPLIANCE.md](docs/DATA_ENTITLEMENTS_AND_COMPLIANCE.md) | Vendor-independent licensing rules, broker API limits, and compliance checks |
 
@@ -56,6 +60,7 @@
 | [REQUIREMENTS_TRACEABILITY_REPORT.md](docs/REQUIREMENTS_TRACEABILITY_REPORT.md) | Line-by-line requirements audit from archived original plan to detailed specs |
 | [ORIGINAL_FULL_IMPLEMENTATION_PLAN.md](docs/archive/ORIGINAL_FULL_IMPLEMENTATION_PLAN.md) | Archived original 1,229-line `Master_Architecture.md` (historical reference only) |
 | [REFERENCE_REGISTER.md](docs/REFERENCE_REGISTER.md) | Auditable register for circulars, papers, videos, and repositories |
+| [SPRINT2_ACCEPTANCE_REPORT.md](docs/SPRINT2_ACCEPTANCE_REPORT.md) | Sprint 2 architecture verification, entitlement enforcement, and review corrections checklist |
 | [ARCHITECT_HANDOFF_REPORT.md](docs/ARCHITECT_HANDOFF_REPORT.md) | Copy-paste status reports for Principal Architect review |
 
 ---
@@ -64,5 +69,5 @@
 
 - **Sprint 0:** Approved (authoritative architecture, specifications, ADRs 001–005, and requirements traceability audit completed).
 - **Sprint 1:** Approved (backend foundation, Pydantic domain contracts, Docker TimescaleDB, Alembic `20261207_0001`, Pytest suite).
-- **Sprint 2:** Implemented and verified (`MarketDataPort`, QA framework, OHLCV & `1m`/`5m`/sub-minute Option Chain ingestion, synthetic `L1`/`L2`/`L3` fixtures, partitioned Parquet + DuckDB query layer, Alembic `20261207_0002` on live TimescaleDB, and Next.js Data Health / Capability Coverage / Instrument Explorer terminal); awaiting Principal Architect sign-off.
+- **Sprint 2:** Implemented with Principal Architect review corrections (`ProviderEntitlement` ingestion/display gating, persistent `SEQ_GAP` capability invalidation & explicit resynchronization, multi-day immutable Parquet manifests, stream-isolated QA, strict `L2`/option validation, Alembic `20261208_0003`, Next.js terminal & Sprint 2 documentation); awaiting Principal Architect sign-off.
 - **Sprint 3:** Not authorized.

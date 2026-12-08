@@ -53,16 +53,17 @@
 
 ---
 
-## Sprint 2: Vendor-Independent Data Layer, Parquet/DuckDB & Frontend Shell *(Implemented — Stopped for Review)*
+## Sprint 2: Vendor-Independent Data Layer, Parquet/DuckDB & Frontend Shell *(Review Corrections Applied — Stopped for Review)*
 
-- [x] Vendor-independent `MarketDataPort` and deterministic file/Parquet/CSV adapter (`LocalFileMarketDataAdapter`)
-- [x] Canonical `OHLCVRecord` & `OptionChainSnapshotRecord` (`1m` baseline; `5m` and sub-minute `<60s` schema & Parquet/TimescaleDB routing)
+- [x] Vendor-independent `MarketDataPort` and deterministic file/Parquet/CSV adapter (`LocalFileMarketDataAdapter`) with distinct `ProviderEntitlement` enforcement on storage (`permitted_storage`) and API display (`permitted_display`)
+- [x] Canonical `OHLCVRecord` & `OptionChainSnapshotRecord` (`1m` baseline; `5m` and sub-minute `<60s` schema & Parquet/TimescaleDB routing) plus strict option `CE`/`PE` and `L2` book integrity validation
 - [x] Verified-capability synthetic fixtures (`OHLCV`, `L1` BBO-only, `L1` trades+BBO preserving `INFERRED` & `UNKNOWN`, `L2` MBP snapshots, `L3` sequenced MBO events)
-- [x] Deterministic Data-Quality framework (monotonic UTC timestamps, duplicates, out-of-order, sequence gaps, crossed & stale books, SHA-256 batch checksums)
-- [x] Partitioned Parquet analytical storage (`Polars` + `PyArrow`) and parameterized embedded `DuckDB` query engine
-- [x] Alembic migration `20261207_0002_sprint2_market_data_tables.py` (`ohlcv_bars` & `option_chain_snapshots` hypertables + `is_synthetic`) applied to live TimescaleDB (`5433 -> 5432`)
-- [x] Read-only API endpoints (`/api/v1/data-health`, `/data-capabilities`, `/instruments`, `/market-data/ohlcv`, `/market-data/option-chain`, `/market-data/datasets/{source_id}/preview`)
-- [x] Next.js App Router + strict TypeScript + Tailwind CSS terminal shell (`Data Health`, `Capability Coverage`, `Instrument Master Explorer`) backed by live APIs and Vitest unit tests
+- [x] Stream-isolated Data-Quality framework (`per_record_flags` without batch-wide contamination, monotonic UTC timestamps per stream, separated sequence-gap checks, persistent `SEQ_GAP` `L2`/`L3` invalidation until explicit `record_stream_resynchronization`, crossed/stale books, SHA-256 batch checksums)
+- [x] Partitioned Parquet analytical storage (`Polars` + `PyArrow`) with multi-day immutable batch writes, file-level SHA-256 `file_manifest`, idempotent duplicate retry / conflict rejection (`ImmutableBatchConflictError`), and parameterized `DuckDB` query engine
+- [x] Alembic migrations `20261207_0002` (`ohlcv_bars` & `option_chain_snapshots` hypertables + `is_synthetic`) and `20261208_0003` (`file_manifest`, `canonical_symbol`, `resolved_ts_utc`, `resync_ref`) verified on live TimescaleDB (`5433 -> 5432`)
+- [x] Read-only entitlement-gated API endpoints (`/api/v1/data-health`, `/data-capabilities`, `/instruments`, `/market-data/ohlcv`, `/market-data/option-chain`, `/market-data/datasets/{source_id}/preview`)
+- [x] Next.js App Router + strict TypeScript + Tailwind CSS terminal shell (`Data Health`, `Capability Coverage` showing distinct verification vs contractual approval + open sequence-gap alerts, `Instrument Master Explorer`) backed by live APIs and Vitest unit tests
+- [x] Sprint 2 architectural specifications (`MARKET_DATA_PORT_SPECIFICATION.md`, `DATA_QUALITY_SPECIFICATION.md`, `PARQUET_DUCKDB_STORAGE.md`, `FRONTEND_ARCHITECTURE.md`, `SPRINT2_ACCEPTANCE_REPORT.md`)
 - [ ] **GATE:** Principal Architect Sprint 2 sign-off & Sprint 3 authorization.
 
 ---

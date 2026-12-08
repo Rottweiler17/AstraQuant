@@ -4,7 +4,7 @@ from typing import Any
 
 
 class CapabilityError(Exception):
-    """Raised when an operation is unsupported by a dataset's DataCapabilityProfile."""
+    """Raised when an operation violates a DataCapabilityProfile or ProviderEntitlement."""
 
     def __init__(
         self,
@@ -39,3 +39,7 @@ class CapabilityError(Exception):
 
 class VirtualExecutionProhibitedError(Exception):
     """Raised if any component attempts non-virtual or live execution."""
+
+
+class ImmutableBatchConflictError(ValueError):
+    """Raised when an ingestion batch retry has conflicting content for an immutable batch_id."""

@@ -258,6 +258,9 @@ class IngestionBatchModel(Base):
     data_end_utc: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
     row_count: Mapped[int] = mapped_column(BigInteger, nullable=False)
     checksum_sha256: Mapped[str] = mapped_column(Text, nullable=False)
+    file_manifest: Mapped[list[dict[str, Any]]] = mapped_column(
+        JSON_VARIANT, nullable=False, default=list
+    )
     quality_summary: Mapped[dict[str, Any]] = mapped_column(
         JSON_VARIANT, nullable=False, default=dict
     )
@@ -285,12 +288,15 @@ class DataQualityEventModel(Base):
     instrument_id: Mapped[uuid.UUID | None] = mapped_column(
         Uuid, ForeignKey("instruments.instrument_id"), nullable=True
     )
+    canonical_symbol: Mapped[str | None] = mapped_column(Text, nullable=True)
     event_ts_utc: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
     event_type: Mapped[str] = mapped_column(Text, nullable=False)
     severity: Mapped[str] = mapped_column(Text, nullable=False)
     description: Mapped[str] = mapped_column(Text, nullable=False)
     affected_range: Mapped[str | None] = mapped_column(TSTZRANGE_VARIANT, nullable=True)
     recovery_status: Mapped[str] = mapped_column(Text, nullable=False, default="OPEN")
+    resolved_ts_utc: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    resync_ref: Mapped[str | None] = mapped_column(Text, nullable=True)
 
     __table_args__ = (
         CheckConstraint(

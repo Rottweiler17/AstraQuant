@@ -13,6 +13,7 @@ from backend.app.ingestion.fixtures import (
 from backend.app.ingestion.pipeline import (
     BatchIngestResult,
     IngestionPipeline,
+    record_stream_resynchronization,
     seed_synthetic_workspace,
 )
 from backend.app.ingestion.port import MarketDataPort
@@ -45,6 +46,7 @@ __all__ = [
     "build_synthetic_ohlcv_fixture",
     "compute_sha256_bytes",
     "compute_sha256_file",
+    "record_stream_resynchronization",
     "run_bbo_qa",
     "run_l2_qa",
     "run_l3_qa",

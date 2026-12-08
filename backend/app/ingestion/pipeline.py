@@ -4,12 +4,13 @@ import json
 from dataclasses import dataclass
 from datetime import UTC, date, datetime
 from typing import Any
-from uuid import UUID
+from uuid import UUID, uuid5
 
 from sqlalchemy import select
 from sqlalchemy.dialects import postgresql, sqlite
 from sqlalchemy.orm import Session
 
+from backend.app.core.exceptions import CapabilityError, ImmutableBatchConflictError
 from backend.app.db.models import (
     DataCapabilityProfileModel,
     DataQualityEventModel,
@@ -25,7 +26,11 @@ from backend.app.db.models import (
     ProviderEntitlementModel,
 )
 from backend.app.domain.capabilities import FeatureCapability, ProviderEntitlement
-from backend.app.domain.enums import AssetClass, EntitlementVerificationStatus
+from backend.app.domain.enums import (
+    AssetClass,
+    EntitlementApprovalStatus,
+    EntitlementVerificationStatus,
+)
 from backend.app.ingestion.fixtures import (
     SyntheticMarketDataAdapter,
     build_synthetic_instruments,
@@ -40,7 +45,6 @@ from backend.app.ingestion.port import MarketDataPort
 from backend.app.ingestion.qa import (
     DataQualityReport,
     compute_sha256_bytes,
-    compute_sha256_file,
     run_bbo_qa,
     run_l2_qa,
     run_l3_qa,
@@ -49,6 +53,8 @@ from backend.app.ingestion.qa import (
     run_trade_qa,
 )
 from backend.app.storage.parquet_store import ParquetArchiveStore
+
+_RESYNC_NS = UUID("6ba7b810-9dad-11d1-80b4-00c04fd430c8")
 
 
 @dataclass(frozen=True)
@@ -60,6 +66,7 @@ class BatchIngestResult:
     storage_backend: str
     row_count: int
     checksum_sha256: str
+    file_manifest: list[dict[str, Any]]
     quality_report: DataQualityReport
 
 
@@ -77,8 +84,62 @@ def _upsert_stmt(
     return sqlite.insert(model).values(values).on_conflict_do_nothing(index_elements=pk_cols)
 
 
+def record_stream_resynchronization(
+    session: Session,
+    *,
+    source_id: UUID,
+    canonical_symbol: str,
+    resync_ts_utc: datetime,
+    resync_ref: str,
+    description: str = "Explicit book snapshot resynchronization completed",
+) -> int:
+    """Resolve OPEN SEQ_GAP events for a stream while preserving full QA & recovery history."""
+    if resync_ts_utc.tzinfo is None:
+        raise ValueError("resync_ts_utc must be timezone-aware UTC")
+    utc_ts = resync_ts_utc.astimezone(UTC)
+
+    open_gaps = (
+        session.execute(
+            select(DataQualityEventModel).where(
+                DataQualityEventModel.source_id == source_id,
+                DataQualityEventModel.event_type == "SEQ_GAP",
+                DataQualityEventModel.recovery_status == "OPEN",
+                (DataQualityEventModel.canonical_symbol == canonical_symbol)
+                | (DataQualityEventModel.canonical_symbol.is_(None)),
+            )
+        )
+        .scalars()
+        .all()
+    )
+    for gap_row in open_gaps:
+        gap_row.recovery_status = "RESYNCHRONIZED"
+        gap_row.resolved_ts_utc = utc_ts
+        gap_row.resync_ref = resync_ref
+
+    resync_event_id = uuid5(
+        _RESYNC_NS, f"resync.{source_id}.{canonical_symbol}.{utc_ts.isoformat()}.{resync_ref}"
+    )
+    if session.get(DataQualityEventModel, resync_event_id) is None:
+        session.add(
+            DataQualityEventModel(
+                quality_event_id=resync_event_id,
+                source_id=source_id,
+                canonical_symbol=canonical_symbol,
+                event_ts_utc=utc_ts,
+                event_type="RESYNC_COMPLETED",
+                severity="INFO",
+                description=f"{description} (ref={resync_ref}, resolved_gaps={len(open_gaps)})",
+                recovery_status="RESYNCHRONIZED",
+                resolved_ts_utc=utc_ts,
+                resync_ref=resync_ref,
+            )
+        )
+    session.commit()
+    return len(open_gaps)
+
+
 class IngestionPipeline:
-    """Orchestrates capability-gated, QA-checked, deterministic ingestion."""
+    """Orchestrates capability-gated, entitlement-verified, QA-checked deterministic ingestion."""
 
     def __init__(self, session: Session, parquet_store: ParquetArchiveStore) -> None:
         self._session = session
@@ -92,6 +153,8 @@ class IngestionPipeline:
     ) -> None:
         """Persist DataSource, DataCapabilityProfile, and ProviderEntitlement idempotently."""
         profile = adapter.capability_profile
+        entitlement.validate_matches_source(profile.source_id)
+
         existing_source = self._session.get(DataSourceModel, profile.source_id)
         if existing_source is None:
             self._session.add(
@@ -159,6 +222,38 @@ class IngestionPipeline:
             )
         self._session.flush()
 
+    def _resolve_entitlement(
+        self, source_id: UUID, explicit_entitlement: ProviderEntitlement | None
+    ) -> ProviderEntitlement:
+        if explicit_entitlement is not None:
+            explicit_entitlement.validate_matches_source(source_id)
+            return explicit_entitlement
+        row = self._session.execute(
+            select(ProviderEntitlementModel).where(
+                ProviderEntitlementModel.source_id == source_id
+            )
+        ).scalar_one_or_none()
+        if row is None:
+            raise CapabilityError(
+                f"No ProviderEntitlement registered for source '{source_id}'",
+                code="ENTITLEMENT_NOT_REGISTERED",
+            )
+        return ProviderEntitlement(
+            entitlement_id=row.entitlement_id,
+            source_id=row.source_id,
+            data_product=row.data_product,
+            permitted_use=row.permitted_use,
+            permitted_storage=row.permitted_storage,
+            permitted_display=row.permitted_display,
+            permitted_simulation=row.permitted_simulation,
+            redistribution_allowed=row.redistribution_allowed,
+            retention_limit_days=row.retention_limit_days,
+            agreement_reference=row.agreement_reference,
+            approval_status=EntitlementApprovalStatus(row.approval_status),
+            effective_from=row.effective_from,
+            effective_to=row.effective_to,
+        )
+
     def _record_batch_and_issues(
         self,
         *,
@@ -169,22 +264,32 @@ class IngestionPipeline:
         data_start_utc: datetime,
         data_end_utc: datetime,
         checksum_sha256: str,
+        file_manifest: list[dict[str, Any]],
         qa: DataQualityReport,
     ) -> None:
-        if self._session.get(IngestionBatchModel, batch_id) is None:
-            self._session.add(
-                IngestionBatchModel(
-                    batch_id=batch_id,
-                    source_id=source_id,
-                    storage_backend=storage_backend,
-                    storage_uri=storage_uri,
-                    data_start_utc=data_start_utc,
-                    data_end_utc=data_end_utc,
-                    row_count=qa.row_count,
-                    checksum_sha256=checksum_sha256,
-                    quality_summary=qa.to_summary_dict(),
+        existing = self._session.get(IngestionBatchModel, batch_id)
+        if existing is not None:
+            if existing.checksum_sha256 != checksum_sha256 or existing.row_count != qa.row_count:
+                raise ImmutableBatchConflictError(
+                    f"Immutable batch '{batch_id}' already exists with different content "
+                    f"(existing sha256={existing.checksum_sha256}, new={checksum_sha256})"
                 )
+            return
+
+        self._session.add(
+            IngestionBatchModel(
+                batch_id=batch_id,
+                source_id=source_id,
+                storage_backend=storage_backend,
+                storage_uri=storage_uri,
+                data_start_utc=data_start_utc,
+                data_end_utc=data_end_utc,
+                row_count=qa.row_count,
+                checksum_sha256=checksum_sha256,
+                file_manifest=file_manifest,
+                quality_summary=qa.to_summary_dict(),
             )
+        )
         for idx, issue in enumerate(qa.issues):
             ev_id = synthetic_uuid(f"qa.{batch_id}.{idx}")
             if self._session.get(DataQualityEventModel, ev_id) is None:
@@ -192,10 +297,12 @@ class IngestionPipeline:
                     DataQualityEventModel(
                         quality_event_id=ev_id,
                         source_id=issue.source_id,
+                        canonical_symbol=issue.canonical_symbol,
                         event_ts_utc=issue.event_ts_utc,
                         event_type=issue.event_type,
                         severity=issue.severity,
                         description=issue.description,
+                        recovery_status="OPEN",
                     )
                 )
         self._session.flush()
@@ -204,14 +311,20 @@ class IngestionPipeline:
         self,
         *,
         adapter: MarketDataPort,
+        entitlement: ProviderEntitlement | None = None,
+        as_of_date: date | None = None,
         venue: str = "NSE",
         base_symbol: str = "NIFTY",
         batch_seed: str = "default",
     ) -> list[BatchIngestResult]:
-        """Ingest all supported datasets exposed by a MarketDataPort adapter."""
+        """Ingest all supported datasets after capability and contractual storage checks."""
         profile = adapter.capability_profile
         if profile.entitlement_status != EntitlementVerificationStatus.VERIFIED:
             profile.require(FeatureCapability.COARSE_VOLUME_PROFILE)
+
+        resolved_entitlement = self._resolve_entitlement(profile.source_id, entitlement)
+        check_date = as_of_date or datetime.now(UTC).date()
+        resolved_entitlement.require_storage_allowed(check_date, source_id=profile.source_id)
 
         results: list[BatchIngestResult] = []
 
@@ -239,9 +352,16 @@ class IngestionPipeline:
                     "volume": r.volume,
                     "open_interest": r.open_interest,
                     "vwap": r.vwap,
-                    "quality_flags": r.quality_flags | qa.quality_flag_mask,
+                    "quality_flags": qa.per_record_flags[idx],
                 }
-                for r in ohlcv_rows
+                for idx, r in enumerate(ohlcv_rows)
+            ]
+            manifest = [
+                {
+                    "relative_path": "table://ohlcv_bars",
+                    "row_count": len(ohlcv_rows),
+                    "sha256": checksum,
+                }
             ]
             self._session.execute(
                 _upsert_stmt(
@@ -259,6 +379,7 @@ class IngestionPipeline:
                 data_start_utc=min(r.ts_exchange_utc for r in ohlcv_rows),
                 data_end_utc=max(r.ts_exchange_utc for r in ohlcv_rows),
                 checksum_sha256=checksum,
+                file_manifest=manifest,
                 qa=qa,
             )
             results.append(
@@ -268,6 +389,7 @@ class IngestionPipeline:
                     storage_backend="TIMESCALEDB",
                     row_count=len(ohlcv_rows),
                     checksum_sha256=checksum,
+                    file_manifest=manifest,
                     quality_report=qa,
                 )
             )
@@ -285,6 +407,13 @@ class IngestionPipeline:
                 ).encode("utf-8")
                 checksum = compute_sha256_bytes(serialized)
                 batch_id = synthetic_uuid(f"batch.optchain.ts.{profile.source_id}.{batch_seed}")
+                manifest = [
+                    {
+                        "relative_path": "table://option_chain_snapshots",
+                        "row_count": len(ts_rows),
+                        "sha256": checksum,
+                    }
+                ]
                 self._session.execute(
                     _upsert_stmt(
                         self._session,
@@ -329,6 +458,7 @@ class IngestionPipeline:
                     data_start_utc=min(r.ts_exchange_utc for r in ts_rows),
                     data_end_utc=max(r.ts_exchange_utc for r in ts_rows),
                     checksum_sha256=checksum,
+                    file_manifest=manifest,
                     qa=qa_ts,
                 )
                 results.append(
@@ -338,6 +468,7 @@ class IngestionPipeline:
                         storage_backend="TIMESCALEDB",
                         row_count=len(ts_rows),
                         checksum_sha256=checksum,
+                        file_manifest=manifest,
                         quality_report=qa_ts,
                     )
                 )
@@ -345,18 +476,19 @@ class IngestionPipeline:
             if pq_rows:
                 qa_pq = run_option_chain_qa(pq_rows, profile.source_id)
                 batch_id = synthetic_uuid(f"batch.optchain.pq.{profile.source_id}.{batch_seed}")
-                paths = self._parquet_store.write_option_chain_subminute(
+                write_res = self._parquet_store.write_option_chain_subminute(
                     records=pq_rows, venue=venue, base_symbol=base_symbol, batch_id=batch_id
                 )
-                checksum = compute_sha256_file(paths[0])
+                manifest = write_res.to_manifest_list()
                 self._record_batch_and_issues(
                     batch_id=batch_id,
                     source_id=profile.source_id,
                     storage_backend="PARQUET",
-                    storage_uri=paths[0].relative_to(self._parquet_store.root_dir).as_posix(),
+                    storage_uri=f"manifest://option_chain_subminute/{batch_id}",
                     data_start_utc=min(r.ts_exchange_utc for r in pq_rows),
                     data_end_utc=max(r.ts_exchange_utc for r in pq_rows),
-                    checksum_sha256=checksum,
+                    checksum_sha256=write_res.aggregate_sha256,
+                    file_manifest=manifest,
                     qa=qa_pq,
                 )
                 results.append(
@@ -364,8 +496,9 @@ class IngestionPipeline:
                         batch_id=batch_id,
                         dataset_kind="option_chain_subminute",
                         storage_backend="PARQUET",
-                        row_count=len(pq_rows),
-                        checksum_sha256=checksum,
+                        row_count=write_res.total_row_count,
+                        checksum_sha256=write_res.aggregate_sha256,
+                        file_manifest=manifest,
                         quality_report=qa_pq,
                     )
                 )
@@ -376,18 +509,23 @@ class IngestionPipeline:
             if trades:
                 qa = run_trade_qa(trades, profile.source_id)
                 batch_id = synthetic_uuid(f"batch.trades.{profile.source_id}.{batch_seed}")
-                paths = self._parquet_store.write_tick_trades(
-                    records=trades, venue=venue, base_symbol=base_symbol, batch_id=batch_id
+                write_res = self._parquet_store.write_tick_trades(
+                    records=trades,
+                    venue=venue,
+                    base_symbol=base_symbol,
+                    batch_id=batch_id,
+                    record_flags=qa.per_record_flags,
                 )
-                checksum = compute_sha256_file(paths[0])
+                manifest = write_res.to_manifest_list()
                 self._record_batch_and_issues(
                     batch_id=batch_id,
                     source_id=profile.source_id,
                     storage_backend="PARQUET",
-                    storage_uri=paths[0].relative_to(self._parquet_store.root_dir).as_posix(),
+                    storage_uri=f"manifest://tick_trades/{batch_id}",
                     data_start_utc=min(r.ts_exchange_utc for r in trades),
                     data_end_utc=max(r.ts_exchange_utc for r in trades),
-                    checksum_sha256=checksum,
+                    checksum_sha256=write_res.aggregate_sha256,
+                    file_manifest=manifest,
                     qa=qa,
                 )
                 results.append(
@@ -395,8 +533,9 @@ class IngestionPipeline:
                         batch_id=batch_id,
                         dataset_kind="tick_trades",
                         storage_backend="PARQUET",
-                        row_count=len(trades),
-                        checksum_sha256=checksum,
+                        row_count=write_res.total_row_count,
+                        checksum_sha256=write_res.aggregate_sha256,
+                        file_manifest=manifest,
                         quality_report=qa,
                     )
                 )
@@ -407,18 +546,23 @@ class IngestionPipeline:
             if bbo:
                 qa = run_bbo_qa(bbo, profile.source_id)
                 batch_id = synthetic_uuid(f"batch.bbo.{profile.source_id}.{batch_seed}")
-                paths = self._parquet_store.write_bbo_quotes(
-                    records=bbo, venue=venue, base_symbol=base_symbol, batch_id=batch_id
+                write_res = self._parquet_store.write_bbo_quotes(
+                    records=bbo,
+                    venue=venue,
+                    base_symbol=base_symbol,
+                    batch_id=batch_id,
+                    record_flags=qa.per_record_flags,
                 )
-                checksum = compute_sha256_file(paths[0])
+                manifest = write_res.to_manifest_list()
                 self._record_batch_and_issues(
                     batch_id=batch_id,
                     source_id=profile.source_id,
                     storage_backend="PARQUET",
-                    storage_uri=paths[0].relative_to(self._parquet_store.root_dir).as_posix(),
+                    storage_uri=f"manifest://bbo_quotes/{batch_id}",
                     data_start_utc=min(r.ts_exchange_utc for r in bbo),
                     data_end_utc=max(r.ts_exchange_utc for r in bbo),
-                    checksum_sha256=checksum,
+                    checksum_sha256=write_res.aggregate_sha256,
+                    file_manifest=manifest,
                     qa=qa,
                 )
                 results.append(
@@ -426,8 +570,9 @@ class IngestionPipeline:
                         batch_id=batch_id,
                         dataset_kind="bbo_quotes",
                         storage_backend="PARQUET",
-                        row_count=len(bbo),
-                        checksum_sha256=checksum,
+                        row_count=write_res.total_row_count,
+                        checksum_sha256=write_res.aggregate_sha256,
+                        file_manifest=manifest,
                         quality_report=qa,
                     )
                 )
@@ -438,18 +583,23 @@ class IngestionPipeline:
             if l2_snaps:
                 qa = run_l2_qa(l2_snaps, profile.source_id)
                 batch_id = synthetic_uuid(f"batch.l2.{profile.source_id}.{batch_seed}")
-                paths = self._parquet_store.write_l2_snapshots(
-                    records=l2_snaps, venue=venue, base_symbol=base_symbol, batch_id=batch_id
+                write_res = self._parquet_store.write_l2_snapshots(
+                    records=l2_snaps,
+                    venue=venue,
+                    base_symbol=base_symbol,
+                    batch_id=batch_id,
+                    record_flags=qa.per_record_flags,
                 )
-                checksum = compute_sha256_file(paths[0])
+                manifest = write_res.to_manifest_list()
                 self._record_batch_and_issues(
                     batch_id=batch_id,
                     source_id=profile.source_id,
                     storage_backend="PARQUET",
-                    storage_uri=paths[0].relative_to(self._parquet_store.root_dir).as_posix(),
+                    storage_uri=f"manifest://l2_orderbook_snapshots/{batch_id}",
                     data_start_utc=min(r.ts_exchange_utc for r in l2_snaps),
                     data_end_utc=max(r.ts_exchange_utc for r in l2_snaps),
-                    checksum_sha256=checksum,
+                    checksum_sha256=write_res.aggregate_sha256,
+                    file_manifest=manifest,
                     qa=qa,
                 )
                 results.append(
@@ -457,8 +607,9 @@ class IngestionPipeline:
                         batch_id=batch_id,
                         dataset_kind="l2_orderbook_snapshots",
                         storage_backend="PARQUET",
-                        row_count=len(l2_snaps),
-                        checksum_sha256=checksum,
+                        row_count=write_res.total_row_count,
+                        checksum_sha256=write_res.aggregate_sha256,
+                        file_manifest=manifest,
                         quality_report=qa,
                     )
                 )
@@ -469,18 +620,23 @@ class IngestionPipeline:
             if l3_events:
                 qa = run_l3_qa(l3_events, profile.source_id)
                 batch_id = synthetic_uuid(f"batch.l3.{profile.source_id}.{batch_seed}")
-                paths = self._parquet_store.write_l3_events(
-                    records=l3_events, venue=venue, base_symbol=base_symbol, batch_id=batch_id
+                write_res = self._parquet_store.write_l3_events(
+                    records=l3_events,
+                    venue=venue,
+                    base_symbol=base_symbol,
+                    batch_id=batch_id,
+                    record_flags=qa.per_record_flags,
                 )
-                checksum = compute_sha256_file(paths[0])
+                manifest = write_res.to_manifest_list()
                 self._record_batch_and_issues(
                     batch_id=batch_id,
                     source_id=profile.source_id,
                     storage_backend="PARQUET",
-                    storage_uri=paths[0].relative_to(self._parquet_store.root_dir).as_posix(),
+                    storage_uri=f"manifest://l3_orderbook_events/{batch_id}",
                     data_start_utc=min(r.ts_exchange_utc for r in l3_events),
                     data_end_utc=max(r.ts_exchange_utc for r in l3_events),
-                    checksum_sha256=checksum,
+                    checksum_sha256=write_res.aggregate_sha256,
+                    file_manifest=manifest,
                     qa=qa,
                 )
                 results.append(
@@ -488,8 +644,9 @@ class IngestionPipeline:
                         batch_id=batch_id,
                         dataset_kind="l3_orderbook_events",
                         storage_backend="PARQUET",
-                        row_count=len(l3_events),
-                        checksum_sha256=checksum,
+                        row_count=write_res.total_row_count,
+                        checksum_sha256=write_res.aggregate_sha256,
+                        file_manifest=manifest,
                         quality_report=qa,
                     )
                 )
@@ -604,11 +761,13 @@ def seed_synthetic_workspace(
         pipeline.register_source_and_entitlement(adapter=adapter, entitlement=adapter.entitlement)
         all_results.extend(
             pipeline.ingest_adapter(
-                adapter=adapter, venue="NSE", base_symbol="NIFTY", batch_seed="v1"
+                adapter=adapter,
+                entitlement=adapter.entitlement,
+                as_of_date=date(2026, 12, 7),
+                venue="NSE",
+                base_symbol="NIFTY",
+                batch_seed="v1",
             )
         )
-
-    # Also log one deterministic synthetic QA notice if none exist yet so Data Health UI shows
-    # QA diagnostics clearly without breaking clean batch assertions
     session.commit()
     return all_results

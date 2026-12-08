@@ -129,7 +129,11 @@ class LocalFileMarketDataAdapter(MarketDataPort):
             ts_ex = datetime.fromisoformat(str(row["ts_exchange_utc"]))
             ts_rx_raw = row.get("ts_receipt_utc")
             ts_rx = datetime.fromisoformat(str(ts_rx_raw)) if ts_rx_raw else None
-            ct_raw = str(row["contract_type"]).upper()
+            ct_raw = str(row["contract_type"]).strip().upper()
+            if ct_raw not in ("CE", "PE"):
+                raise ValueError(
+                    f"Unsupported option contract_type '{row['contract_type']}'; expected CE or PE"
+                )
             ct: Literal["CE", "PE"] = "CE" if ct_raw == "CE" else "PE"
             records.append(
                 OptionChainSnapshotRecord(

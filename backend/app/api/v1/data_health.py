@@ -18,7 +18,7 @@ router = APIRouter(tags=["data-health"])
 
 
 class IngestionBatchView(BaseModel):
-    """Serialized ingestion batch with source provenance and SHA-256 checksum."""
+    """Serialized ingestion batch with source provenance, file manifest, and SHA-256 checksum."""
 
     model_config = ConfigDict(frozen=True)
 
@@ -33,12 +33,13 @@ class IngestionBatchView(BaseModel):
     data_end_utc: datetime
     row_count: int
     checksum_sha256: str
+    file_manifest: list[dict[str, Any]]
     quality_summary: dict[str, Any]
     ingested_at_utc: datetime
 
 
 class QualityEventView(BaseModel):
-    """Serialized data-quality event record."""
+    """Serialized data-quality event record with stream & resynchronization history."""
 
     model_config = ConfigDict(frozen=True)
 
@@ -46,11 +47,14 @@ class QualityEventView(BaseModel):
     source_id: str
     provider_name: str
     is_synthetic: bool
+    canonical_symbol: str | None
     event_ts_utc: datetime
     event_type: str
     severity: str
     description: str
     recovery_status: str
+    resolved_ts_utc: datetime | None
+    resync_ref: str | None
 
 
 class ParquetDatasetSummaryView(BaseModel):
@@ -109,6 +113,7 @@ def get_data_health(
             data_end_utc=b.data_end_utc,
             row_count=b.row_count,
             checksum_sha256=b.checksum_sha256,
+            file_manifest=b.file_manifest,
             quality_summary=b.quality_summary,
             ingested_at_utc=b.ingested_at_utc,
         )
@@ -128,11 +133,14 @@ def get_data_health(
             source_id=str(q.source_id),
             provider_name=s.provider_name,
             is_synthetic=s.is_synthetic,
+            canonical_symbol=q.canonical_symbol,
             event_ts_utc=q.event_ts_utc,
             event_type=q.event_type,
             severity=q.severity,
             description=q.description,
             recovery_status=q.recovery_status,
+            resolved_ts_utc=q.resolved_ts_utc,
+            resync_ref=q.resync_ref,
         )
         for q, s in qa_rows
     ]

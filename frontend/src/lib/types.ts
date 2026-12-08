@@ -29,6 +29,12 @@ export interface IngestionBatchView {
   data_end_utc: string;
   row_count: number;
   checksum_sha256: string;
+  file_manifest?: Array<{
+    relative_path: string;
+    day_key?: string;
+    row_count: number;
+    sha256: string;
+  }>;
   quality_summary: Record<string, unknown>;
   ingested_at_utc: string;
 }
@@ -38,11 +44,14 @@ export interface QualityEventView {
   source_id: string;
   provider_name: string;
   is_synthetic: boolean;
+  canonical_symbol?: string | null;
   event_ts_utc: string;
   event_type: string;
   severity: string;
   description: string;
   recovery_status: string;
+  resolved_ts_utc?: string | null;
+  resync_ref?: string | null;
 }
 
 export interface ParquetDatasetSummaryView {
@@ -86,10 +95,15 @@ export interface SourceCapabilityCoverageView {
   depth_levels: number;
   snapshot_cadence_ms: number | null;
   order_event_stream_available: boolean;
-  entitlement_status: string;
-  approval_status: string | null;
+  capability_verification_status: string;
+  contractual_approval_status: string;
+  entitlement_active: boolean;
+  permitted_storage: boolean;
+  permitted_display: boolean;
   permitted_simulation: boolean;
   redistribution_allowed: boolean;
+  has_unresolved_sequence_gaps: boolean;
+  unresolved_sequence_gap_symbols: string[];
   effective_from: string;
   features: FeatureSupportStatusView[];
 }

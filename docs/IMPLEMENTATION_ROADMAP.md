@@ -33,13 +33,13 @@
 
 ---
 
-## Sprint 2: Vendor-Independent Data Layer, Parquet/DuckDB & Frontend Shell
+## Sprint 2: Vendor-Independent Data Layer, Parquet/DuckDB & Frontend Shell *(Implemented — Pending Sign-Off)*
 - **Depends On:** Sprint 1.
 - **Scope:**
-  - Vendor-independent `MarketDataPort` and deterministic file/Parquet ingestion pipeline (`OHLCV`, `1m` baseline option-chain snapshots with `5m`/sub-minute schema support, and verified `L1`/`L2`/`L3` fixtures).
-  - Data-quality framework (monotonic UTC timestamps, sequence-gap detection, crossed/stale book detection, SHA-256 batch checksums).
-  - DuckDB query layer over partitioned Parquet + synthetic deterministic test fixtures.
-  - Next.js + TypeScript + Tailwind CSS shell displaying Data Health, Capability Tiers, and Instrument Master Explorer.
+  - Vendor-independent `MarketDataPort` and deterministic file/Parquet ingestion pipeline (`OHLCV`, `1m` baseline option-chain snapshots with `5m`/sub-minute schema support, and verified `L1`/`L2`/`L3` fixtures) with fail-closed `ProviderEntitlement` checks on storage and read display.
+  - Stream-isolated Data-Quality framework (monotonic UTC timestamps per stream, isolated `per_record_flags`, sequence-gap detection with persistent `L2`/`L3` capability invalidation until explicit resynchronization, crossed/stale book detection, SHA-256 batch checksums).
+  - Immutable Hive-partitioned Parquet storage with multi-day `file_manifest` tracking and parameterized `DuckDB` query layer over synthetic deterministic test fixtures.
+  - Next.js + TypeScript + Tailwind CSS shell displaying Data Health (manifests & recovery status), Capability Coverage (distinct capability verification vs. contractual approval and unresolved gap alerts), and Instrument Master Explorer.
 
 ---
 

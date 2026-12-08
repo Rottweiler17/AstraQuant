@@ -1,6 +1,6 @@
-"""Read-only market-data query endpoints (OHLCV, Option Chain, capability-gated Parquet)."""
+"""Read-only market-data query endpoints enforcing capability & entitlement gates."""
 
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
 from typing import Annotated, Any
 from uuid import UUID
 
@@ -10,16 +10,23 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from backend.app.core.config import Settings, get_settings
+from backend.app.core.exceptions import CapabilityError
 from backend.app.db.models import (
     DataCapabilityProfileModel,
+    DataQualityEventModel,
     DataSourceModel,
     InstrumentModel,
     OhlcvBarModel,
     OptionChainSnapshotModel,
+    ProviderEntitlementModel,
 )
 from backend.app.db.session import get_db
-from backend.app.domain.capabilities import DataCapabilityProfile
-from backend.app.domain.enums import CapabilityTier, EntitlementVerificationStatus
+from backend.app.domain.capabilities import DataCapabilityProfile, ProviderEntitlement
+from backend.app.domain.enums import (
+    CapabilityTier,
+    EntitlementApprovalStatus,
+    EntitlementVerificationStatus,
+)
 from backend.app.storage.duckdb_engine import DuckDBQueryEngine
 from backend.app.storage.parquet_store import DatasetType, ParquetArchiveStore
 
@@ -84,14 +91,62 @@ class DatasetPreviewResponse(BaseModel):
     rows: list[dict[str, Any]]
 
 
+def _require_source_display_entitlement(
+    db: Session, source_id: UUID, as_of: date
+) -> ProviderEntitlement:
+    ent_row = db.execute(
+        select(ProviderEntitlementModel).where(ProviderEntitlementModel.source_id == source_id)
+    ).scalar_one_or_none()
+    if ent_row is None:
+        raise CapabilityError(
+            f"No ProviderEntitlement registered for source '{source_id}'",
+            code="ENTITLEMENT_NOT_REGISTERED",
+        )
+    entitlement = ProviderEntitlement(
+        entitlement_id=ent_row.entitlement_id,
+        source_id=ent_row.source_id,
+        data_product=ent_row.data_product,
+        permitted_use=ent_row.permitted_use,
+        permitted_storage=ent_row.permitted_storage,
+        permitted_display=ent_row.permitted_display,
+        permitted_simulation=ent_row.permitted_simulation,
+        redistribution_allowed=ent_row.redistribution_allowed,
+        retention_limit_days=ent_row.retention_limit_days,
+        agreement_reference=ent_row.agreement_reference,
+        approval_status=EntitlementApprovalStatus(ent_row.approval_status),
+        effective_from=ent_row.effective_from,
+        effective_to=ent_row.effective_to,
+    )
+    entitlement.require_display_allowed(as_of, source_id=source_id)
+    return entitlement
+
+
+def _has_open_sequence_gaps(db: Session, source_id: UUID) -> bool:
+    open_gap = db.execute(
+        select(DataQualityEventModel.quality_event_id)
+        .where(
+            DataQualityEventModel.source_id == source_id,
+            DataQualityEventModel.event_type == "SEQ_GAP",
+            DataQualityEventModel.recovery_status == "OPEN",
+        )
+        .limit(1)
+    ).scalar_one_or_none()
+    return open_gap is not None
+
+
 @router.get("/ohlcv", response_model=list[OhlcvBarView])
 def query_ohlcv(
     db: Annotated[Session, Depends(get_db)],
     canonical_symbol: Annotated[str | None, Query()] = None,
     timeframe: Annotated[str, Query()] = "1m",
+    source_id: Annotated[UUID | None, Query()] = None,
     limit: Annotated[int, Query(ge=1, le=500)] = 100,
 ) -> list[OhlcvBarView]:
-    """Query canonical OHLCV bars from PostgreSQL/TimescaleDB."""
+    """Query canonical OHLCV bars after enforcing contractual display entitlements."""
+    today = datetime.now(UTC).date()
+    if source_id is not None:
+        _require_source_display_entitlement(db, source_id, today)
+
     stmt = (
         select(OhlcvBarModel, InstrumentModel, DataSourceModel)
         .join(InstrumentModel, OhlcvBarModel.instrument_id == InstrumentModel.instrument_id)
@@ -102,8 +157,16 @@ def query_ohlcv(
     )
     if canonical_symbol:
         stmt = stmt.where(InstrumentModel.canonical_symbol == canonical_symbol)
+    if source_id is not None:
+        stmt = stmt.where(OhlcvBarModel.source_id == source_id)
 
     rows = db.execute(stmt).all()
+    checked_sources: set[UUID] = set()
+    for bar, _inst, _src in rows:
+        if bar.source_id not in checked_sources:
+            _require_source_display_entitlement(db, bar.source_id, today)
+            checked_sources.add(bar.source_id)
+
     return [
         OhlcvBarView(
             ts_exchange_utc=bar.ts_exchange_utc,
@@ -130,20 +193,32 @@ def query_option_chain(
     settings: Annotated[Settings, Depends(get_settings)],
     cadence_sec: Annotated[int, Query(gt=0, le=3600)] = 60,
     contract_type: Annotated[str | None, Query()] = None,
+    source_id: Annotated[UUID | None, Query()] = None,
     limit: Annotated[int, Query(ge=1, le=500)] = 100,
 ) -> list[OptionChainRowView]:
-    """Query option-chain snapshots (TimescaleDB for >=60s, DuckDB/Parquet for <60s)."""
+    """Query option-chain snapshots after enforcing contractual display entitlements."""
+    today = datetime.now(UTC).date()
+    if source_id is not None:
+        _require_source_display_entitlement(db, source_id, today)
+
     if cadence_sec < 60:
         sources_map = {
             str(s.source_id): s for s in db.execute(select(DataSourceModel)).scalars().all()
         }
         duck = DuckDBQueryEngine(ParquetArchiveStore(settings.parquet_root_dir))
         pq_rows = duck.query_option_chain_subminute(cadence_sec=cadence_sec, limit=limit)
+        checked_sources: set[UUID] = set()
         results: list[OptionChainRowView] = []
         for r in pq_rows:
+            row_src_id = UUID(str(r["source_id"]))
+            if source_id is not None and row_src_id != source_id:
+                continue
             if contract_type and r["contract_type"] != contract_type.upper():
                 continue
-            src = sources_map.get(str(r["source_id"]))
+            if row_src_id not in checked_sources:
+                _require_source_display_entitlement(db, row_src_id, today)
+                checked_sources.add(row_src_id)
+            src = sources_map.get(str(row_src_id))
             ts_ex = datetime.fromtimestamp(int(r["ts_exchange_ns"]) / 1_000_000_000, tz=UTC)
             ts_rx = (
                 datetime.fromtimestamp(int(r["ts_receipt_ns"]) / 1_000_000_000, tz=UTC)
@@ -167,7 +242,7 @@ def query_option_chain(
                     open_interest=(
                         int(r["open_interest"]) if r.get("open_interest") is not None else None
                     ),
-                    source_id=str(r["source_id"]),
+                    source_id=str(row_src_id),
                     provider_name=src.provider_name if src else "UNKNOWN",
                     is_synthetic=src.is_synthetic if src else False,
                     storage_backend="PARQUET",
@@ -188,8 +263,16 @@ def query_option_chain(
     )
     if contract_type:
         stmt = stmt.where(OptionChainSnapshotModel.contract_type == contract_type.upper())
+    if source_id is not None:
+        stmt = stmt.where(OptionChainSnapshotModel.source_id == source_id)
 
     db_rows = db.execute(stmt).all()
+    checked_db_sources: set[UUID] = set()
+    for row, _inst, _src in db_rows:
+        if row.source_id not in checked_db_sources:
+            _require_source_display_entitlement(db, row.source_id, today)
+            checked_db_sources.add(row.source_id)
+
     return [
         OptionChainRowView(
             ts_exchange_utc=row.ts_exchange_utc,
@@ -222,7 +305,7 @@ def preview_parquet_dataset(
     settings: Annotated[Settings, Depends(get_settings)],
     limit: Annotated[int, Query(ge=1, le=200)] = 25,
 ) -> DatasetPreviewResponse:
-    """Capability-gated DuckDB preview over partitioned Parquet datasets."""
+    """Entitlement-gated and capability-gated DuckDB preview over partitioned Parquet."""
     row = db.execute(
         select(DataSourceModel, DataCapabilityProfileModel)
         .join(
@@ -234,7 +317,11 @@ def preview_parquet_dataset(
     if row is None:
         raise HTTPException(status_code=404, detail=f"Data source '{source_id}' not found")
 
+    today = datetime.now(UTC).date()
+    _require_source_display_entitlement(db, source_id, today)
+
     source, prof_row = row
+    has_gaps = _has_open_sequence_gaps(db, source_id)
     profile = DataCapabilityProfile(
         profile_id=prof_row.profile_id,
         source_id=prof_row.source_id,
@@ -250,6 +337,7 @@ def preview_parquet_dataset(
         order_event_stream_available=prof_row.order_event_stream_avail,
         historical_depth_available=prof_row.historical_depth_available,
         historical_trade_available=prof_row.historical_trade_available,
+        has_sequence_gaps=has_gaps,
         effective_from=prof_row.effective_from,
         effective_to=prof_row.effective_to,
         entitlement_status=EntitlementVerificationStatus(prof_row.entitlement_status),

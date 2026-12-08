@@ -1,4 +1,4 @@
-"""Deterministic Data-Quality Framework for market-data ingestion."""
+"""Deterministic stream-isolated Data-Quality Framework for market-data ingestion."""
 
 import hashlib
 from collections.abc import Sequence
@@ -26,6 +26,7 @@ class QualityIssueSpec(BaseModel):
     model_config = ConfigDict(frozen=True)
 
     source_id: UUID
+    canonical_symbol: str | None = None
     event_ts_utc: datetime
     event_type: Literal[
         "OUT_OF_ORDER",
@@ -39,7 +40,7 @@ class QualityIssueSpec(BaseModel):
 
 
 class DataQualityReport(BaseModel):
-    """Aggregate QA metrics and detected anomalies for an ingested batch."""
+    """Aggregate QA metrics, per-record flags, and detected anomalies for an ingested batch."""
 
     model_config = ConfigDict(frozen=True)
 
@@ -50,6 +51,7 @@ class DataQualityReport(BaseModel):
     crossed_book_count: int = Field(default=0, ge=0)
     stale_quote_count: int = Field(default=0, ge=0)
     quality_flag_mask: int = Field(default=0, ge=0)
+    per_record_flags: list[int] = Field(default_factory=list)
     issues: list[QualityIssueSpec] = Field(default_factory=list)
 
     @property
@@ -74,6 +76,7 @@ class DataQualityReport(BaseModel):
             "crossed_book_count": self.crossed_book_count,
             "stale_quote_count": self.stale_quote_count,
             "quality_flag_mask": self.quality_flag_mask,
+            "affected_record_count": sum(1 for flag in self.per_record_flags if flag != 0),
         }
 
 
@@ -91,67 +94,137 @@ def compute_sha256_file(path: Path) -> str:
     return digest.hexdigest()
 
 
-def _check_monotonic_and_duplicates(
+def _check_stream_monotonic_and_duplicates(
     *,
+    stream_keys: Sequence[tuple[Any, ...]],
+    stream_symbols: Sequence[str],
     timestamps: Sequence[datetime],
     dedup_keys: Sequence[tuple[Any, ...]],
     source_id: UUID,
+    per_record_flags: list[int],
 ) -> tuple[int, int, int, list[QualityIssueSpec]]:
+    """Evaluate monotonic UTC timestamps and duplicates independently per logical stream."""
     out_of_order = 0
     duplicates = 0
     mask = 0
     issues: list[QualityIssueSpec] = []
     seen_keys: set[tuple[Any, ...]] = set()
-    prev_ts: datetime | None = None
+    prev_ts_by_stream: dict[tuple[Any, ...], datetime] = {}
 
-    for ts, key in zip(timestamps, dedup_keys, strict=True):
+    for idx, (stream_key, sym, ts, dedup_key) in enumerate(
+        zip(stream_keys, stream_symbols, timestamps, dedup_keys, strict=True)
+    ):
+        prev_ts = prev_ts_by_stream.get(stream_key)
         if prev_ts is not None and ts < prev_ts:
             out_of_order += 1
-            mask |= int(DataQualityFlag.OUT_OF_ORDER)
+            flag = int(DataQualityFlag.OUT_OF_ORDER)
+            mask |= flag
+            per_record_flags[idx] |= flag
             issues.append(
                 QualityIssueSpec(
                     source_id=source_id,
+                    canonical_symbol=sym,
                     event_ts_utc=ts,
                     event_type="OUT_OF_ORDER",
                     severity="WARN",
                     description=(
-                        f"Timestamp {ts.isoformat()} precedes previous timestamp "
-                        f"{prev_ts.isoformat()}"
+                        f"Stream {stream_key} timestamp {ts.isoformat()} precedes "
+                        f"previous timestamp {prev_ts.isoformat()}"
                     ),
                 )
             )
-        if key in seen_keys:
+        if dedup_key in seen_keys:
             duplicates += 1
-            mask |= int(DataQualityFlag.DUPLICATE)
+            flag = int(DataQualityFlag.DUPLICATE)
+            mask |= flag
+            per_record_flags[idx] |= flag
             issues.append(
                 QualityIssueSpec(
                     source_id=source_id,
+                    canonical_symbol=sym,
                     event_ts_utc=ts,
                     event_type="DUPLICATE",
                     severity="WARN",
-                    description=f"Duplicate event detected for key={key}",
+                    description=(
+                        f"Duplicate event detected for stream {stream_key}, key={dedup_key}"
+                    ),
                 )
             )
         else:
-            seen_keys.add(key)
+            seen_keys.add(dedup_key)
         if prev_ts is None or ts > prev_ts:
-            prev_ts = ts
+            prev_ts_by_stream[stream_key] = ts
 
     return out_of_order, duplicates, mask, issues
 
 
+def _check_sequence_continuity(
+    *,
+    stream_keys: Sequence[tuple[Any, ...]],
+    stream_symbols: Sequence[str],
+    timestamps: Sequence[datetime],
+    sequence_numbers: Sequence[int | None],
+    source_id: UUID,
+    per_record_flags: list[int],
+    severity: Literal["ERROR", "CRITICAL"],
+    label: str,
+) -> tuple[int, int, list[QualityIssueSpec]]:
+    """Detect sequence gaps independently per stream, separate from timestamp ordering."""
+    seq_gaps = 0
+    mask = 0
+    issues: list[QualityIssueSpec] = []
+    last_seq_by_stream: dict[tuple[Any, ...], int] = {}
+
+    for idx, (stream_key, sym, ts, seq_num) in enumerate(
+        zip(stream_keys, stream_symbols, timestamps, sequence_numbers, strict=True)
+    ):
+        if seq_num is None:
+            continue
+        prev_seq = last_seq_by_stream.get(stream_key)
+        if prev_seq is not None and seq_num > prev_seq + 1:
+            seq_gaps += 1
+            flag = int(DataQualityFlag.SEQUENCE_GAP)
+            mask |= flag
+            per_record_flags[idx] |= flag
+            issues.append(
+                QualityIssueSpec(
+                    source_id=source_id,
+                    canonical_symbol=sym,
+                    event_ts_utc=ts,
+                    event_type="SEQ_GAP",
+                    severity=severity,
+                    description=(
+                        f"{label} sequence gap for {sym}: expected {prev_seq + 1}, got {seq_num}"
+                    ),
+                )
+            )
+        if prev_seq is None or seq_num > prev_seq:
+            last_seq_by_stream[stream_key] = seq_num
+
+    return seq_gaps, mask, issues
+
+
 def run_ohlcv_qa(records: Sequence[OHLCVRecord], source_id: UUID) -> DataQualityReport:
-    """Validate monotonic UTC timestamps and duplicates on OHLCV bars."""
+    """Validate stream-isolated monotonic UTC timestamps and duplicates on OHLCV bars."""
+    per_record_flags = [int(r.quality_flags) for r in records]
+    stream_keys = [(str(r.instrument_id), r.timeframe) for r in records]
+    stream_symbols = [r.canonical_symbol for r in records]
     timestamps = [r.ts_exchange_utc for r in records]
     keys = [(str(r.instrument_id), r.timeframe, r.ts_exchange_utc) for r in records]
-    ooo, dup, mask, issues = _check_monotonic_and_duplicates(
-        timestamps=timestamps, dedup_keys=keys, source_id=source_id
+    ooo, dup, mask, issues = _check_stream_monotonic_and_duplicates(
+        stream_keys=stream_keys,
+        stream_symbols=stream_symbols,
+        timestamps=timestamps,
+        dedup_keys=keys,
+        source_id=source_id,
+        per_record_flags=per_record_flags,
     )
     return DataQualityReport(
         row_count=len(records),
         out_of_order_count=ooo,
         duplicate_count=dup,
         quality_flag_mask=mask,
+        per_record_flags=per_record_flags,
         issues=issues,
     )
 
@@ -159,20 +232,31 @@ def run_ohlcv_qa(records: Sequence[OHLCVRecord], source_id: UUID) -> DataQuality
 def run_option_chain_qa(
     records: Sequence[OptionChainSnapshotRecord], source_id: UUID
 ) -> DataQualityReport:
-    """Validate monotonic UTC timestamps, duplicates, and crossed bid/ask on option chains."""
+    """Validate stream-isolated monotonic UTC, duplicates, and crossed bid/ask on option chains."""
+    per_record_flags = [0 for _ in records]
+    stream_keys = [(str(r.instrument_id), r.cadence_sec) for r in records]
+    stream_symbols = [r.canonical_symbol for r in records]
     timestamps = [r.ts_exchange_utc for r in records]
     keys = [(str(r.instrument_id), r.cadence_sec, r.ts_exchange_utc) for r in records]
-    ooo, dup, mask, issues = _check_monotonic_and_duplicates(
-        timestamps=timestamps, dedup_keys=keys, source_id=source_id
+    ooo, dup, mask, issues = _check_stream_monotonic_and_duplicates(
+        stream_keys=stream_keys,
+        stream_symbols=stream_symbols,
+        timestamps=timestamps,
+        dedup_keys=keys,
+        source_id=source_id,
+        per_record_flags=per_record_flags,
     )
     crossed = 0
-    for r in records:
+    for idx, r in enumerate(records):
         if r.bid_px is not None and r.ask_px is not None and r.bid_px >= r.ask_px:
             crossed += 1
-            mask |= int(DataQualityFlag.CROSSED_BOOK)
+            flag = int(DataQualityFlag.CROSSED_BOOK)
+            mask |= flag
+            per_record_flags[idx] |= flag
             issues.append(
                 QualityIssueSpec(
                     source_id=source_id,
+                    canonical_symbol=r.canonical_symbol,
                     event_ts_utc=r.ts_exchange_utc,
                     event_type="CROSSED_BOOK",
                     severity="WARN",
@@ -188,41 +272,41 @@ def run_option_chain_qa(
         duplicate_count=dup,
         crossed_book_count=crossed,
         quality_flag_mask=mask,
+        per_record_flags=per_record_flags,
         issues=issues,
     )
 
 
 def run_trade_qa(records: Sequence[TickTradeRecord], source_id: UUID) -> DataQualityReport:
-    """Validate monotonic UTC timestamps, duplicates, and sequence gaps on trade prints."""
+    """Validate per-symbol monotonic UTC, duplicates, and sequence continuity on trade prints."""
+    per_record_flags = [int(r.quality_flags) for r in records]
+    stream_keys = [(r.canonical_symbol,) for r in records]
+    stream_symbols = [r.canonical_symbol for r in records]
     timestamps = [r.ts_exchange_utc for r in records]
     keys = [
         (r.canonical_symbol, r.ts_exchange_utc, r.exchange_seq_id, r.trade_id, r.price, r.qty)
         for r in records
     ]
-    ooo, dup, mask, issues = _check_monotonic_and_duplicates(
-        timestamps=timestamps, dedup_keys=keys, source_id=source_id
+    ooo, dup, mask, issues = _check_stream_monotonic_and_duplicates(
+        stream_keys=stream_keys,
+        stream_symbols=stream_symbols,
+        timestamps=timestamps,
+        dedup_keys=keys,
+        source_id=source_id,
+        per_record_flags=per_record_flags,
     )
-    seq_gaps = 0
-    last_seq_by_symbol: dict[str, int] = {}
-    for r in records:
-        if r.exchange_seq_id is not None:
-            prev_seq = last_seq_by_symbol.get(r.canonical_symbol)
-            if prev_seq is not None and r.exchange_seq_id > prev_seq + 1:
-                seq_gaps += 1
-                mask |= int(DataQualityFlag.SEQUENCE_GAP)
-                issues.append(
-                    QualityIssueSpec(
-                        source_id=source_id,
-                        event_ts_utc=r.ts_exchange_utc,
-                        event_type="SEQ_GAP",
-                        severity="ERROR",
-                        description=(
-                            f"Trade sequence gap for {r.canonical_symbol}: "
-                            f"expected {prev_seq + 1}, got {r.exchange_seq_id}"
-                        ),
-                    )
-                )
-            last_seq_by_symbol[r.canonical_symbol] = r.exchange_seq_id
+    seq_gaps, seq_mask, seq_issues = _check_sequence_continuity(
+        stream_keys=stream_keys,
+        stream_symbols=stream_symbols,
+        timestamps=timestamps,
+        sequence_numbers=[r.exchange_seq_id for r in records],
+        source_id=source_id,
+        per_record_flags=per_record_flags,
+        severity="ERROR",
+        label="Trade",
+    )
+    mask |= seq_mask
+    issues.extend(seq_issues)
 
     return DataQualityReport(
         row_count=len(records),
@@ -230,6 +314,7 @@ def run_trade_qa(records: Sequence[TickTradeRecord], source_id: UUID) -> DataQua
         duplicate_count=dup,
         sequence_gap_count=seq_gaps,
         quality_flag_mask=mask,
+        per_record_flags=per_record_flags,
         issues=issues,
     )
 
@@ -237,22 +322,33 @@ def run_trade_qa(records: Sequence[TickTradeRecord], source_id: UUID) -> DataQua
 def run_bbo_qa(
     records: Sequence[BBOQuoteRecord], source_id: UUID, *, max_staleness_ms: int = 5000
 ) -> DataQualityReport:
-    """Validate monotonic UTC, duplicates, crossed/locked BBO, and stale quote gaps."""
+    """Validate per-symbol monotonic UTC, duplicates, crossed BBO, and stale quote gaps."""
+    per_record_flags = [int(r.quality_flags) for r in records]
+    stream_keys = [(r.canonical_symbol,) for r in records]
+    stream_symbols = [r.canonical_symbol for r in records]
     timestamps = [r.ts_exchange_utc for r in records]
     keys = [(r.canonical_symbol, r.ts_exchange_utc, r.bid_px, r.ask_px) for r in records]
-    ooo, dup, mask, issues = _check_monotonic_and_duplicates(
-        timestamps=timestamps, dedup_keys=keys, source_id=source_id
+    ooo, dup, mask, issues = _check_stream_monotonic_and_duplicates(
+        stream_keys=stream_keys,
+        stream_symbols=stream_symbols,
+        timestamps=timestamps,
+        dedup_keys=keys,
+        source_id=source_id,
+        per_record_flags=per_record_flags,
     )
     crossed = 0
     stale = 0
     prev_by_sym: dict[str, datetime] = {}
-    for r in records:
+    for idx, r in enumerate(records):
         if r.bid_px >= r.ask_px:
             crossed += 1
-            mask |= int(DataQualityFlag.CROSSED_BOOK)
+            flag = int(DataQualityFlag.CROSSED_BOOK)
+            mask |= flag
+            per_record_flags[idx] |= flag
             issues.append(
                 QualityIssueSpec(
                     source_id=source_id,
+                    canonical_symbol=r.canonical_symbol,
                     event_ts_utc=r.ts_exchange_utc,
                     event_type="CROSSED_BOOK",
                     severity="ERROR",
@@ -267,10 +363,13 @@ def run_bbo_qa(
             gap_ms = (r.ts_exchange_utc - prev_ts).total_seconds() * 1000.0
             if gap_ms > max_staleness_ms:
                 stale += 1
-                mask |= int(DataQualityFlag.STALE_QUOTE)
+                flag = int(DataQualityFlag.STALE_QUOTE)
+                mask |= flag
+                per_record_flags[idx] |= flag
                 issues.append(
                     QualityIssueSpec(
                         source_id=source_id,
+                        canonical_symbol=r.canonical_symbol,
                         event_ts_utc=r.ts_exchange_utc,
                         event_type="STALE_QUOTE",
                         severity="WARN",
@@ -280,7 +379,8 @@ def run_bbo_qa(
                         ),
                     )
                 )
-        prev_by_sym[r.canonical_symbol] = r.ts_exchange_utc
+        if prev_ts is None or r.ts_exchange_utc > prev_ts:
+            prev_by_sym[r.canonical_symbol] = r.ts_exchange_utc
 
     return DataQualityReport(
         row_count=len(records),
@@ -289,6 +389,7 @@ def run_bbo_qa(
         crossed_book_count=crossed,
         stale_quote_count=stale,
         quality_flag_mask=mask,
+        per_record_flags=per_record_flags,
         issues=issues,
     )
 
@@ -296,22 +397,33 @@ def run_bbo_qa(
 def run_l2_qa(
     records: Sequence[L2DepthSnapshotRecord], source_id: UUID, *, max_staleness_ms: int = 5000
 ) -> DataQualityReport:
-    """Validate monotonic UTC, duplicates, crossed L2 top-of-book, and stale snapshot gaps."""
+    """Validate per-symbol/type monotonic UTC, duplicates, crossed L2 top, and stale gaps."""
+    per_record_flags = [int(r.quality_flags) for r in records]
+    stream_keys = [(r.canonical_symbol, r.snapshot_type) for r in records]
+    stream_symbols = [r.canonical_symbol for r in records]
     timestamps = [r.ts_exchange_utc for r in records]
     keys = [(r.canonical_symbol, r.ts_exchange_utc, r.snapshot_type) for r in records]
-    ooo, dup, mask, issues = _check_monotonic_and_duplicates(
-        timestamps=timestamps, dedup_keys=keys, source_id=source_id
+    ooo, dup, mask, issues = _check_stream_monotonic_and_duplicates(
+        stream_keys=stream_keys,
+        stream_symbols=stream_symbols,
+        timestamps=timestamps,
+        dedup_keys=keys,
+        source_id=source_id,
+        per_record_flags=per_record_flags,
     )
     crossed = 0
     stale = 0
-    prev_by_sym: dict[str, datetime] = {}
-    for r in records:
+    prev_by_stream: dict[tuple[str, str], datetime] = {}
+    for idx, r in enumerate(records):
         if r.bid_prices[0] >= r.ask_prices[0]:
             crossed += 1
-            mask |= int(DataQualityFlag.CROSSED_BOOK)
+            flag = int(DataQualityFlag.CROSSED_BOOK)
+            mask |= flag
+            per_record_flags[idx] |= flag
             issues.append(
                 QualityIssueSpec(
                     source_id=source_id,
+                    canonical_symbol=r.canonical_symbol,
                     event_ts_utc=r.ts_exchange_utc,
                     event_type="CROSSED_BOOK",
                     severity="ERROR",
@@ -321,15 +433,19 @@ def run_l2_qa(
                     ),
                 )
             )
-        prev_ts = prev_by_sym.get(r.canonical_symbol)
+        skey = (r.canonical_symbol, r.snapshot_type)
+        prev_ts = prev_by_stream.get(skey)
         if prev_ts is not None:
             gap_ms = (r.ts_exchange_utc - prev_ts).total_seconds() * 1000.0
             if gap_ms > max_staleness_ms:
                 stale += 1
-                mask |= int(DataQualityFlag.STALE_QUOTE)
+                flag = int(DataQualityFlag.STALE_QUOTE)
+                mask |= flag
+                per_record_flags[idx] |= flag
                 issues.append(
                     QualityIssueSpec(
                         source_id=source_id,
+                        canonical_symbol=r.canonical_symbol,
                         event_ts_utc=r.ts_exchange_utc,
                         event_type="STALE_QUOTE",
                         severity="WARN",
@@ -339,7 +455,8 @@ def run_l2_qa(
                         ),
                     )
                 )
-        prev_by_sym[r.canonical_symbol] = r.ts_exchange_utc
+        if prev_ts is None or r.ts_exchange_utc > prev_ts:
+            prev_by_stream[skey] = r.ts_exchange_utc
 
     return DataQualityReport(
         row_count=len(records),
@@ -348,37 +465,38 @@ def run_l2_qa(
         crossed_book_count=crossed,
         stale_quote_count=stale,
         quality_flag_mask=mask,
+        per_record_flags=per_record_flags,
         issues=issues,
     )
 
 
 def run_l3_qa(records: Sequence[L3OrderEventRecord], source_id: UUID) -> DataQualityReport:
-    """Validate monotonic UTC timestamps, duplicates, and sequence gaps on L3 MBO events."""
+    """Validate per-symbol monotonic UTC, duplicates, and sequence continuity on L3 MBO events."""
+    per_record_flags = [int(r.quality_flags) for r in records]
+    stream_keys = [(r.canonical_symbol,) for r in records]
+    stream_symbols = [r.canonical_symbol for r in records]
     timestamps = [r.ts_exchange_utc for r in records]
     keys = [(r.canonical_symbol, r.sequence_number, r.order_id, r.event_type) for r in records]
-    ooo, dup, mask, issues = _check_monotonic_and_duplicates(
-        timestamps=timestamps, dedup_keys=keys, source_id=source_id
+    ooo, dup, mask, issues = _check_stream_monotonic_and_duplicates(
+        stream_keys=stream_keys,
+        stream_symbols=stream_symbols,
+        timestamps=timestamps,
+        dedup_keys=keys,
+        source_id=source_id,
+        per_record_flags=per_record_flags,
     )
-    seq_gaps = 0
-    last_seq_by_symbol: dict[str, int] = {}
-    for r in records:
-        prev_seq = last_seq_by_symbol.get(r.canonical_symbol)
-        if prev_seq is not None and r.sequence_number > prev_seq + 1:
-            seq_gaps += 1
-            mask |= int(DataQualityFlag.SEQUENCE_GAP)
-            issues.append(
-                QualityIssueSpec(
-                    source_id=source_id,
-                    event_ts_utc=r.ts_exchange_utc,
-                    event_type="SEQ_GAP",
-                    severity="CRITICAL",
-                    description=(
-                        f"L3 MBO sequence gap for {r.canonical_symbol}: "
-                        f"expected {prev_seq + 1}, got {r.sequence_number}"
-                    ),
-                )
-            )
-        last_seq_by_symbol[r.canonical_symbol] = r.sequence_number
+    seq_gaps, seq_mask, seq_issues = _check_sequence_continuity(
+        stream_keys=stream_keys,
+        stream_symbols=stream_symbols,
+        timestamps=timestamps,
+        sequence_numbers=[r.sequence_number for r in records],
+        source_id=source_id,
+        per_record_flags=per_record_flags,
+        severity="CRITICAL",
+        label="L3 MBO",
+    )
+    mask |= seq_mask
+    issues.extend(seq_issues)
 
     return DataQualityReport(
         row_count=len(records),
@@ -386,5 +504,6 @@ def run_l3_qa(records: Sequence[L3OrderEventRecord], source_id: UUID) -> DataQua
         duplicate_count=dup,
         sequence_gap_count=seq_gaps,
         quality_flag_mask=mask,
+        per_record_flags=per_record_flags,
         issues=issues,
     )

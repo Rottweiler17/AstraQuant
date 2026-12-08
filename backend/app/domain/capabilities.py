@@ -198,13 +198,21 @@ class DataCapabilityProfile(BaseModel):
             if require_historical and not self.historical_depth_available:
                 return False, f"Feature '{feature.value}' requires historical depth data coverage"
             if self.has_sequence_gaps:
-                return False, "Book state invalidated by sequence gaps until resynchronization"
+                return (
+                    False,
+                    "Book state invalidated by unresolved sequence gap until explicit "
+                    "resynchronization",
+                )
 
         if feature in _L3_ORDER_EVENT_FEATURES:
             if not self.order_event_stream_available:
                 return False, f"Feature '{feature.value}' requires sequenced L3 MBO order events"
             if self.has_sequence_gaps:
-                return False, "L3 order-book state invalidated by sequence gaps"
+                return (
+                    False,
+                    "L3 order-book state invalidated by unresolved sequence gap until explicit "
+                    "resynchronization",
+                )
 
         return True, None
 
@@ -253,28 +261,72 @@ class ProviderEntitlement(BaseModel):
             raise ValueError("effective_to cannot be earlier than effective_from")
         return self
 
-    def _is_active_on(self, as_of: date) -> bool:
+    def is_active_on(self, as_of: date) -> bool:
+        """Return True if entitlement effective window covers as_of."""
         if as_of < self.effective_from:
             return False
         return not (self.effective_to is not None and as_of > self.effective_to)
 
-    def require_simulation_allowed(self, as_of: date) -> None:
-        """Block virtual trading/simulation unless entitlement is APPROVED and active."""
+    def validate_matches_source(self, source_id: UUID) -> None:
+        """Fail closed if entitlement source_id does not match target data source."""
+        if self.source_id != source_id:
+            raise CapabilityError(
+                f"ProviderEntitlement source_id '{self.source_id}' does not match "
+                f"data source '{source_id}'",
+                code="ENTITLEMENT_SOURCE_MISMATCH",
+                details={
+                    "entitlement_source_id": str(self.source_id),
+                    "target_source_id": str(source_id),
+                },
+            )
+
+    def require_active_approved(self, as_of: date, *, source_id: UUID | None = None) -> None:
+        """Verify source match, APPROVED contractual status, and active date window."""
+        if source_id is not None:
+            self.validate_matches_source(source_id)
         if self.approval_status != EntitlementApprovalStatus.APPROVED:
             raise CapabilityError(
-                f"Provider entitlement status is '{self.approval_status.value}'; "
-                "must be 'APPROVED' for virtual simulation",
+                f"Provider entitlement approval_status is '{self.approval_status.value}'; "
+                "must be 'APPROVED'",
                 code="ENTITLEMENT_NOT_APPROVED",
+                details={"approval_status": self.approval_status.value},
             )
+        if not self.is_active_on(as_of):
+            raise CapabilityError(
+                f"Provider entitlement is expired or not active on {as_of.isoformat()}",
+                code="ENTITLEMENT_EXPIRED_OR_INACTIVE",
+                details={
+                    "effective_from": self.effective_from.isoformat(),
+                    "effective_to": self.effective_to.isoformat() if self.effective_to else None,
+                    "as_of": as_of.isoformat(),
+                },
+            )
+
+    def require_storage_allowed(self, as_of: date, *, source_id: UUID) -> None:
+        """Block writing data to PostgreSQL or Parquet unless storage is contractually permitted."""
+        self.require_active_approved(as_of, source_id=source_id)
+        if not self.permitted_storage:
+            raise CapabilityError(
+                "Provider entitlement does not permit storing market data",
+                code="ENTITLEMENT_STORAGE_PROHIBITED",
+            )
+
+    def require_display_allowed(self, as_of: date, *, source_id: UUID) -> None:
+        """Block returning restricted data through read APIs unless display is permitted."""
+        self.require_active_approved(as_of, source_id=source_id)
+        if not self.permitted_display:
+            raise CapabilityError(
+                "Provider entitlement does not permit displaying or serving market data",
+                code="ENTITLEMENT_DISPLAY_PROHIBITED",
+            )
+
+    def require_simulation_allowed(self, as_of: date, *, source_id: UUID | None = None) -> None:
+        """Block virtual trading/simulation unless entitlement is APPROVED and active."""
+        self.require_active_approved(as_of, source_id=source_id)
         if not self.permitted_simulation:
             raise CapabilityError(
                 "Provider entitlement does not permit simulation/virtual trading",
                 code="ENTITLEMENT_SIMULATION_PROHIBITED",
-            )
-        if not self._is_active_on(as_of):
-            raise CapabilityError(
-                f"Provider entitlement is not active on {as_of.isoformat()}",
-                code="ENTITLEMENT_EXPIRED_OR_INACTIVE",
             )
 
     def require_redistribution_allowed(self) -> None:

@@ -1,16 +1,20 @@
-"""Partitioned Parquet analytical storage with path-traversal protection."""
+"""Partitioned Parquet analytical storage with path-traversal protection & immutability."""
 
+import hashlib
+import json
 from collections.abc import Sequence
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from enum import StrEnum
 from pathlib import Path
 from typing import Any
-from uuid import UUID
+from uuid import UUID, uuid4
 
 import polars as pl
 import pyarrow as pa
 import pyarrow.parquet as pq
 
+from backend.app.core.exceptions import ImmutableBatchConflictError
 from backend.app.domain.market_data import (
     BBOQuoteRecord,
     L2DepthSnapshotRecord,
@@ -30,6 +34,40 @@ class DatasetType(StrEnum):
     OPTION_CHAIN_SUBMINUTE = "option_chain_subminute"
 
 
+@dataclass(frozen=True)
+class ParquetPartitionFile:
+    """Single immutable partition file written as part of a Parquet batch."""
+
+    relative_path: str
+    day_key: str
+    row_count: int
+    sha256: str
+
+    def to_manifest_dict(self) -> dict[str, Any]:
+        """Serialize partition entry for ingestion_batches.file_manifest."""
+        return {
+            "relative_path": self.relative_path,
+            "day_key": self.day_key,
+            "row_count": self.row_count,
+            "sha256": self.sha256,
+        }
+
+
+@dataclass(frozen=True)
+class ParquetBatchWriteResult:
+    """Complete multi-partition manifest and aggregate SHA-256 for an immutable batch."""
+
+    dataset_type: DatasetType
+    batch_id: UUID
+    files: list[ParquetPartitionFile]
+    total_row_count: int
+    aggregate_sha256: str
+
+    def to_manifest_list(self) -> list[dict[str, Any]]:
+        """Serialize sorted file manifest list."""
+        return [f.to_manifest_dict() for f in self.files]
+
+
 _SAFE_SEGMENT_CHARS = frozenset("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_-")
 
 
@@ -46,8 +84,16 @@ def _dt_to_epoch_ns(dt: datetime) -> int:
     return sec * 1_000_000_000 + utc_dt.microsecond * 1_000
 
 
+def _sha256_file(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as handle:
+        for chunk in iter(lambda: handle.read(65536), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
 class ParquetArchiveStore:
-    """Writes and locates partitioned Parquet files safely beneath a configured root."""
+    """Writes and locates immutable partitioned Parquet files beneath a configured root."""
 
     def __init__(self, root_dir: Path) -> None:
         self._root_dir = root_dir.resolve()
@@ -95,10 +141,12 @@ class ParquetArchiveStore:
         venue: str,
         base_symbol: str,
         batch_id: UUID,
-    ) -> list[Path]:
+        record_flags: Sequence[int] | None = None,
+    ) -> ParquetBatchWriteResult:
         """Write L1/L2/L3 trade prints to date-partitioned Parquet preserving UNKNOWN side."""
         if not records:
-            return []
+            return self._empty_result(DatasetType.TICK_TRADES, batch_id)
+        flags = record_flags if record_flags is not None else [r.quality_flags for r in records]
         rows: list[dict[str, Any]] = [
             {
                 "ts_exchange_ns": _dt_to_epoch_ns(r.ts_exchange_utc),
@@ -125,10 +173,10 @@ class ParquetArchiveStore:
                 "reference_ask": r.reference_ask,
                 "source_id": str(r.source_id),
                 "raw_source_ref": r.raw_source_ref,
-                "quality_flags": int(r.quality_flags),
+                "quality_flags": int(flag),
                 "day_key": r.ts_exchange_utc.astimezone(UTC).date().isoformat(),
             }
-            for r in records
+            for r, flag in zip(records, flags, strict=True)
         ]
         schema = pa.schema(
             [
@@ -167,10 +215,12 @@ class ParquetArchiveStore:
         venue: str,
         base_symbol: str,
         batch_id: UUID,
-    ) -> list[Path]:
+        record_flags: Sequence[int] | None = None,
+    ) -> ParquetBatchWriteResult:
         """Write L1 BBO-only quotes to partitioned Parquet."""
         if not records:
-            return []
+            return self._empty_result(DatasetType.BBO_QUOTES, batch_id)
+        flags = record_flags if record_flags is not None else [r.quality_flags for r in records]
         rows: list[dict[str, Any]] = [
             {
                 "ts_exchange_ns": _dt_to_epoch_ns(r.ts_exchange_utc),
@@ -184,10 +234,10 @@ class ParquetArchiveStore:
                 "ask_qty": int(r.ask_qty),
                 "source_id": str(r.source_id),
                 "raw_source_ref": r.raw_source_ref,
-                "quality_flags": int(r.quality_flags),
+                "quality_flags": int(flag),
                 "day_key": r.ts_exchange_utc.astimezone(UTC).date().isoformat(),
             }
-            for r in records
+            for r, flag in zip(records, flags, strict=True)
         ]
         schema = pa.schema(
             [
@@ -219,10 +269,12 @@ class ParquetArchiveStore:
         venue: str,
         base_symbol: str,
         batch_id: UUID,
-    ) -> list[Path]:
+        record_flags: Sequence[int] | None = None,
+    ) -> ParquetBatchWriteResult:
         """Write L2 MBP snapshots to partitioned Parquet (distinct from L3 MBO events)."""
         if not records:
-            return []
+            return self._empty_result(DatasetType.L2_ORDERBOOK_SNAPSHOTS, batch_id)
+        flags = record_flags if record_flags is not None else [r.quality_flags for r in records]
         rows: list[dict[str, Any]] = [
             {
                 "ts_exchange_ns": _dt_to_epoch_ns(r.ts_exchange_utc),
@@ -240,10 +292,10 @@ class ParquetArchiveStore:
                 "checksum": r.checksum,
                 "source_id": str(r.source_id),
                 "raw_source_ref": r.raw_source_ref,
-                "quality_flags": int(r.quality_flags),
+                "quality_flags": int(flag),
                 "day_key": r.ts_exchange_utc.astimezone(UTC).date().isoformat(),
             }
-            for r in records
+            for r, flag in zip(records, flags, strict=True)
         ]
         schema = pa.schema(
             [
@@ -279,10 +331,12 @@ class ParquetArchiveStore:
         venue: str,
         base_symbol: str,
         batch_id: UUID,
-    ) -> list[Path]:
+        record_flags: Sequence[int] | None = None,
+    ) -> ParquetBatchWriteResult:
         """Write L3 sequenced MBO events to partitioned Parquet."""
         if not records:
-            return []
+            return self._empty_result(DatasetType.L3_ORDERBOOK_EVENTS, batch_id)
+        flags = record_flags if record_flags is not None else [r.quality_flags for r in records]
         rows: list[dict[str, Any]] = [
             {
                 "ts_exchange_ns": _dt_to_epoch_ns(r.ts_exchange_utc),
@@ -299,10 +353,10 @@ class ParquetArchiveStore:
                 "order_id": r.order_id,
                 "source_id": str(r.source_id),
                 "raw_source_ref": r.raw_source_ref,
-                "quality_flags": int(r.quality_flags),
+                "quality_flags": int(flag),
                 "day_key": r.ts_exchange_utc.astimezone(UTC).date().isoformat(),
             }
-            for r in records
+            for r, flag in zip(records, flags, strict=True)
         ]
         schema = pa.schema(
             [
@@ -337,10 +391,10 @@ class ParquetArchiveStore:
         venue: str,
         base_symbol: str,
         batch_id: UUID,
-    ) -> list[Path]:
+    ) -> ParquetBatchWriteResult:
         """Write sub-minute (< 60s) option-chain snapshots to partitioned Parquet."""
         if not records:
-            return []
+            return self._empty_result(DatasetType.OPTION_CHAIN_SUBMINUTE, batch_id)
         rows: list[dict[str, Any]] = [
             {
                 "ts_exchange_ns": _dt_to_epoch_ns(r.ts_exchange_utc),
@@ -400,6 +454,18 @@ class ParquetArchiveStore:
             batch_id=batch_id,
         )
 
+    def _empty_result(
+        self, dataset_type: DatasetType, batch_id: UUID
+    ) -> ParquetBatchWriteResult:
+        agg = hashlib.sha256(b"[]").hexdigest()
+        return ParquetBatchWriteResult(
+            dataset_type=dataset_type,
+            batch_id=batch_id,
+            files=[],
+            total_row_count=0,
+            aggregate_sha256=agg,
+        )
+
     def _write_partitioned_rows(
         self,
         *,
@@ -409,27 +475,75 @@ class ParquetArchiveStore:
         venue: str,
         base_symbol: str,
         batch_id: UUID,
-    ) -> list[Path]:
+    ) -> ParquetBatchWriteResult:
         grouped: dict[str, list[dict[str, Any]]] = {}
         for row in rows:
             day_key = str(row.pop("day_key"))
             grouped.setdefault(day_key, []).append(row)
 
-        written_paths: list[Path] = []
+        partition_files: list[ParquetPartitionFile] = []
         for day_key, day_rows in sorted(grouped.items()):
             day_dt = datetime.fromisoformat(f"{day_key}T00:00:00+00:00")
             part_dir = self.partition_dir(dataset_type, venue, base_symbol, day_dt)
             part_dir.mkdir(parents=True, exist_ok=True)
-            target_file = self.resolve_safe_path(
-                str(part_dir.relative_to(self._root_dir)),
-                f"part-{batch_id}.parquet",
+            rel_dir = str(part_dir.relative_to(self._root_dir))
+            target_file = self.resolve_safe_path(rel_dir, f"part-{batch_id}.parquet")
+            staging_file = self.resolve_safe_path(
+                rel_dir, f".staging-{batch_id}-{uuid4().hex}.parquet"
             )
-            # Build via Polars for vectorized columnar sorting prior to Arrow serialization
-            df = pl.DataFrame(day_rows).sort("ts_exchange_ns")
+
+            sort_cols = ["ts_exchange_ns"]
+            if "sequence_number" in schema.names:
+                sort_cols.append("sequence_number")
+            if "canonical_symbol" in schema.names:
+                sort_cols.append("canonical_symbol")
+
+            df = pl.DataFrame(day_rows).sort(sort_cols)
             table = df.to_arrow().cast(schema)
-            pq.write_table(table, target_file, compression="zstd")
-            written_paths.append(target_file)
-        return written_paths
+
+            try:
+                pq.write_table(table, staging_file, compression="zstd")
+                new_sha = _sha256_file(staging_file)
+                if target_file.exists():
+                    existing_sha = _sha256_file(target_file)
+                    if existing_sha != new_sha:
+                        raise ImmutableBatchConflictError(
+                            f"Immutable Parquet batch conflict for '{target_file}': "
+                            f"existing sha256={existing_sha} != new sha256={new_sha}"
+                        )
+                    # Identical content on retry -> idempotent, never overwrite
+                    staging_file.unlink()
+                else:
+                    staging_file.replace(target_file)
+            finally:
+                if staging_file.exists():
+                    staging_file.unlink()
+
+            partition_files.append(
+                ParquetPartitionFile(
+                    relative_path=target_file.relative_to(self._root_dir).as_posix(),
+                    day_key=day_key,
+                    row_count=len(day_rows),
+                    sha256=_sha256_file(target_file),
+                )
+            )
+
+        partition_files.sort(key=lambda item: item.relative_path)
+        manifest_payload = json.dumps(
+            [f.to_manifest_dict() for f in partition_files],
+            sort_keys=True,
+            separators=(",", ":"),
+        ).encode("utf-8")
+        aggregate_sha256 = hashlib.sha256(manifest_payload).hexdigest()
+        total_rows = sum(f.row_count for f in partition_files)
+
+        return ParquetBatchWriteResult(
+            dataset_type=dataset_type,
+            batch_id=batch_id,
+            files=partition_files,
+            total_row_count=total_rows,
+            aggregate_sha256=aggregate_sha256,
+        )
 
     def has_parquet_files(self, dataset_type: DatasetType) -> bool:
         """Return True if at least one Parquet file exists for the given dataset_type."""

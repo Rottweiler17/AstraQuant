@@ -215,8 +215,20 @@ class L2DepthSnapshotRecord(BaseModel):
             == len(self.ask_qtys)
         ):
             raise ValueError("L2 bid/ask price and quantity arrays must have equal length")
-        if len(self.bid_prices) == 0 or len(self.bid_prices) > self.depth_levels:
-            raise ValueError("L2 depth array length must be between 1 and depth_levels")
+        if len(self.bid_prices) != self.depth_levels:
+            raise ValueError(
+                f"L2 depth array length ({len(self.bid_prices)}) must match declared "
+                f"depth_levels ({self.depth_levels})"
+            )
+        if any(p <= 0.0 for p in self.bid_prices) or any(p <= 0.0 for p in self.ask_prices):
+            raise ValueError("L2 bid and ask prices must be strictly positive")
+        if any(q < 0 for q in self.bid_qtys) or any(q < 0 for q in self.ask_qtys):
+            raise ValueError("L2 bid and ask quantities must be non-negative")
+        for idx in range(len(self.bid_prices) - 1):
+            if self.bid_prices[idx] <= self.bid_prices[idx + 1]:
+                raise ValueError("L2 bid_prices must be strictly descending from best bid")
+            if self.ask_prices[idx] >= self.ask_prices[idx + 1]:
+                raise ValueError("L2 ask_prices must be strictly ascending from best ask")
         return self
 
 

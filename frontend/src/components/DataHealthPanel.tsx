@@ -159,7 +159,12 @@ export function DataHealthPanel() {
                     <td className="py-2 pr-4 font-mono text-xs text-slate-400">
                       {b.checksum_sha256.slice(0, 16)}...
                     </td>
-                    <td className="py-2 font-mono text-xs text-slate-300">{b.storage_uri}</td>
+                    <td className="py-2 pr-4 font-mono text-xs text-slate-300">
+                      {b.storage_uri}
+                      {b.file_manifest && b.file_manifest.length > 1
+                        ? ` (${b.file_manifest.length} partitions)`
+                        : ""}
+                    </td>
                   </tr>
                 ))}
               </tbody>
@@ -183,7 +188,14 @@ export function DataHealthPanel() {
               >
                 <div>
                   <span className="font-semibold text-amber-300">[{ev.severity}]</span>{" "}
-                  <span className="font-mono text-white">{ev.event_type}</span> — {ev.description}
+                  <span className="font-mono text-white">{ev.event_type}</span>{" "}
+                  {ev.canonical_symbol ? (
+                    <span className="font-mono text-cyan-300">({ev.canonical_symbol})</span>
+                  ) : null}{" "}
+                  — {ev.description}{" "}
+                  <span className="ml-1 rounded border border-slate-700 px-1 py-0.5 text-[10px] text-slate-300">
+                    {ev.recovery_status}
+                  </span>
                 </div>
                 <span className="text-slate-400">{ev.provider_name}</span>
               </div>

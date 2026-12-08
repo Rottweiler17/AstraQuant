@@ -90,10 +90,15 @@ describe("Sprint 2 Research Terminal Panels", () => {
           depth_levels: 1,
           snapshot_cadence_ms: null,
           order_event_stream_available: false,
-          entitlement_status: "VERIFIED",
-          approval_status: "APPROVED",
+          capability_verification_status: "VERIFIED",
+          contractual_approval_status: "APPROVED",
+          entitlement_active: true,
+          permitted_storage: true,
+          permitted_display: true,
           permitted_simulation: false,
           redistribution_allowed: false,
+          has_unresolved_sequence_gaps: false,
+          unresolved_sequence_gap_symbols: [],
           effective_from: "2026-01-01",
           features: [
             {
@@ -116,8 +121,61 @@ describe("Sprint 2 Research Terminal Panels", () => {
     await waitFor(() => {
       expect(screen.getByText("SYNTHETIC_L1_BBO_FIXTURE")).toBeInTheDocument();
     });
+    expect(screen.getByText("Capability Verification: VERIFIED")).toBeInTheDocument();
+    expect(screen.getByText("Contractual Approval: APPROVED")).toBeInTheDocument();
     expect(screen.getByText("UNAVAILABLE")).toBeInTheDocument();
     expect(screen.getByText(/BBO quotes alone do not provide trade volume/)).toBeInTheDocument();
+  });
+
+  it("renders unresolved sequence gap invalidation and inactive contractual approval", async () => {
+    vi.spyOn(api, "fetchDataCapabilities").mockResolvedValue({
+      sources: [
+        {
+          source_id: "s-l3-gap",
+          provider_name: "SYNTHETIC_L3_MBO_FIXTURE",
+          capability_tier: "L3",
+          default_granularity: "MBO",
+          is_synthetic: true,
+          venue: "NSE",
+          segment: "NFO",
+          trade_data_available: true,
+          bbo_quotes_available: true,
+          aggressor_side_available: true,
+          aggressor_classification_mode: "OBSERVED",
+          depth_levels: 20,
+          snapshot_cadence_ms: 0,
+          order_event_stream_available: true,
+          capability_verification_status: "VERIFIED",
+          contractual_approval_status: "DENIED",
+          entitlement_active: false,
+          permitted_storage: true,
+          permitted_display: false,
+          permitted_simulation: false,
+          redistribution_allowed: false,
+          has_unresolved_sequence_gaps: true,
+          unresolved_sequence_gap_symbols: ["NSE:FUTURE:NIFTY:2026-12-31"],
+          effective_from: "2026-01-01",
+          features: [
+            {
+              feature: "L3_BOOK_RECONSTRUCTION",
+              status: "UNAVAILABLE",
+              reason:
+                "L3 order-book state invalidated by unresolved sequence gap until explicit resynchronization",
+            },
+          ],
+        },
+      ],
+      ts_utc: "2026-12-07T04:00:00Z",
+    });
+
+    render(<CapabilityCoveragePanel />);
+    await waitFor(() => {
+      expect(screen.getByText("SYNTHETIC_L3_MBO_FIXTURE")).toBeInTheDocument();
+    });
+    expect(screen.getByText("Capability Verification: VERIFIED")).toBeInTheDocument();
+    expect(screen.getByText("Contractual Approval: DENIED (INACTIVE)")).toBeInTheDocument();
+    expect(screen.getByText(/UNRESOLVED SEQUENCE GAP/)).toBeInTheDocument();
+    expect(screen.getByText(/NSE:FUTURE:NIFTY:2026-12-31/)).toBeInTheDocument();
   });
 
   it("renders InstrumentExplorerPanel with instruments and option-chain rows", async () => {

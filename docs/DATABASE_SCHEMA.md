@@ -96,6 +96,7 @@ CREATE TABLE data_sources (
     provider_name           TEXT NOT NULL,
     capability_tier         TEXT NOT NULL CHECK (capability_tier IN ('OHLCV', 'L1', 'L2', 'L3')),
     default_granularity     TEXT NOT NULL,         -- e.g. '1m', '1s', 'TICK', 'MBP_20', 'MBO'
+    is_synthetic            BOOLEAN NOT NULL DEFAULT FALSE,
     notes                   TEXT NOT NULL DEFAULT ''
 );
 
@@ -107,6 +108,7 @@ CREATE TABLE data_capability_profiles (
     instrument_id               UUID REFERENCES instruments(instrument_id),
     capability_tier             TEXT NOT NULL CHECK (capability_tier IN ('OHLCV', 'L1', 'L2', 'L3')),
     trade_data_available        BOOLEAN NOT NULL DEFAULT FALSE,
+    bbo_quotes_available        BOOLEAN NOT NULL DEFAULT FALSE, -- distinguishes BBO-only vs trade+BBO L1
     aggressor_side_available    BOOLEAN NOT NULL DEFAULT FALSE,
     depth_levels                INTEGER NOT NULL DEFAULT 0,
     snapshot_cadence_ms         INTEGER,           -- NULL if event-driven or N/A
@@ -143,6 +145,7 @@ CREATE TABLE ingestion_batches (
     data_end_utc        TIMESTAMPTZ NOT NULL,
     row_count           BIGINT NOT NULL,
     checksum_sha256     TEXT NOT NULL,
+    file_manifest       JSONB NOT NULL DEFAULT '[]'::JSONB,
     quality_summary     JSONB NOT NULL DEFAULT '{}'::JSONB,
     ingested_at_utc     TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
@@ -151,12 +154,15 @@ CREATE TABLE data_quality_events (
     quality_event_id    UUID PRIMARY KEY,
     source_id           UUID NOT NULL REFERENCES data_sources(source_id),
     instrument_id       UUID REFERENCES instruments(instrument_id),
+    canonical_symbol    TEXT,
     event_ts_utc        TIMESTAMPTZ NOT NULL,
     event_type          TEXT NOT NULL,             -- 'SEQ_GAP', 'STALE_QUOTE', 'CROSSED_BOOK', 'MISSING_BARS', 'DISCONNECT'
     severity            TEXT NOT NULL CHECK (severity IN ('INFO', 'WARN', 'ERROR', 'CRITICAL')),
     description         TEXT NOT NULL,
     affected_range      TSTZRANGE,
-    recovery_status     TEXT NOT NULL DEFAULT 'OPEN'
+    recovery_status     TEXT NOT NULL DEFAULT 'OPEN',
+    resolved_ts_utc     TIMESTAMPTZ,
+    resync_ref          TEXT
 );
 ```
 
@@ -178,6 +184,7 @@ CREATE TABLE ohlcv_bars (
     open_interest       BIGINT,
     vwap                NUMERIC(18, 6),
     quality_flags       INTEGER NOT NULL DEFAULT 0,
+    is_synthetic        BOOLEAN NOT NULL DEFAULT FALSE,
     PRIMARY KEY (instrument_id, timeframe, ts_exchange_utc, source_id)
 );
 -- SELECT create_hypertable('ohlcv_bars', 'ts_exchange_utc');
@@ -207,6 +214,7 @@ CREATE TABLE option_chain_snapshots (
     rho                 NUMERIC(12, 6),
     greeks_inferred     BOOLEAN NOT NULL DEFAULT TRUE,
     calculation_version TEXT NOT NULL,
+    is_synthetic        BOOLEAN NOT NULL DEFAULT FALSE,
     PRIMARY KEY (instrument_id, cadence_sec, ts_exchange_utc, source_id)
 );
 -- SELECT create_hypertable('option_chain_snapshots', 'ts_exchange_utc');
@@ -446,9 +454,10 @@ CREATE TABLE system_events (
 ## 3. Parquet + DuckDB Analytical Archive Schemas
 
 **Partitioning Layout:**  
-`data/parquet/{dataset_type}/venue={venue}/symbol={base_symbol}/year={YYYY}/month={MM}/day={DD}/part-*.parquet`
+`data/parquet/{dataset_type}/venue={venue}/symbol={base_symbol}/year={YYYY}/month={MM}/day={DD}/{batch_id}.parquet`
 
-1. **`tick_trades` (`L1`+):** `ts_exchange_ns` (`int64`), `ts_receipt_ns` (`int64`), `exchange_seq_id` (`int64`, nullable), `trade_id` (`string`, nullable), `canonical_symbol` (`string`), `price` (`float64`), `qty` (`int64`), `aggressor_side` (`int8`: `1` = BUY, `-1` = SELL, `0` = **`UNKNOWN`**), `aggressor_is_inferred` (`bool`), `classification_method` (`string`), `confidence` (`float32`), `reference_bid` (`float64`), `reference_ask` (`float64`), `source_id` (`string`), `raw_source_ref` (`string`), `quality_flags` (`uint32`).
-2. **`l2_orderbook_snapshots` (`L2`+):** `ts_exchange_ns` (`int64`), `ts_receipt_ns` (`int64`), `canonical_symbol` (`string`), `snapshot_type` (`string`), `depth_levels` (`int16`), `snapshot_cadence_ms` (`int32`), `bid_prices` (`list<float64>`), `bid_qtys` (`list<int64>`), `ask_prices` (`list<float64>`), `ask_qtys` (`list<int64>`), `checksum` (`string`, nullable), `source_id` (`string`), `raw_source_ref` (`string`), `quality_flags` (`uint32`).
-3. **`l3_orderbook_events` (`L3` only):** `ts_exchange_ns` (`int64`), `ts_receipt_ns` (`int64`), `sequence_number` (`int64`), `canonical_symbol` (`string`), `event_type` (`string`: `NEW`/`MODIFY`/`CANCEL`/`TRADE`), `side` (`int8`), `price` (`float64`), `qty` (`int64`), `order_id` (`string`), `source_id` (`string`), `raw_source_ref` (`string`), `quality_flags` (`uint32`).
-4. **`option_chain_subminute` (Sub-minute `OPTION_CHAIN_SNAP`):** Same fields as `option_chain_snapshots` stored in columnar Parquet when `cadence_sec < 60`.
+1. **`tick_trades` (`L1`+):** `ts_exchange_ns` (`int64`), `ts_receipt_ns` (`int64`), `exchange_seq_id` (`int64`, nullable), `trade_id` (`string`, nullable), `canonical_symbol` (`string`), `price` (`float64`), `qty` (`int64`), `aggressor_side` (`int8`: `1` = BUY, `-1` = SELL, `0` = **`UNKNOWN`**), `aggressor_is_inferred` (`bool`), `classification_method` (`string`), `confidence` (`float32`), `reference_bid` (`float64`), `reference_ask` (`float64`), `source_id` (`string`), `raw_source_ref` (`string`), `is_synthetic` (`bool`), `quality_flags` (`uint32`).
+2. **`bbo_quotes` (`L1` BBO-only / `L1`+):** `ts_exchange_ns` (`int64`), `ts_receipt_ns` (`int64`), `exchange_seq_id` (`int64`, nullable), `canonical_symbol` (`string`), `bid_price` (`float64`), `bid_qty` (`int64`), `ask_price` (`float64`), `ask_qty` (`int64`), `source_id` (`string`), `raw_source_ref` (`string`), `is_synthetic` (`bool`), `quality_flags` (`uint32`).
+3. **`l2_orderbook_snapshots` (`L2`+):** `ts_exchange_ns` (`int64`), `ts_receipt_ns` (`int64`), `canonical_symbol` (`string`), `snapshot_type` (`string`), `depth_levels` (`int16`), `snapshot_cadence_ms` (`int32`), `bid_prices` (`list<float64>`), `bid_qtys` (`list<int64>`), `ask_prices` (`list<float64>`), `ask_qtys` (`list<int64>`), `checksum` (`string`, nullable), `source_id` (`string`), `raw_source_ref` (`string`), `is_synthetic` (`bool`), `quality_flags` (`uint32`).
+4. **`l3_orderbook_events` (`L3` only):** `ts_exchange_ns` (`int64`), `ts_receipt_ns` (`int64`), `sequence_number` (`int64`), `canonical_symbol` (`string`), `event_type` (`string`: `NEW`/`MODIFY`/`CANCEL`/`TRADE`), `side` (`int8`), `price` (`float64`), `qty` (`int64`), `order_id` (`string`), `source_id` (`string`), `raw_source_ref` (`string`), `is_synthetic` (`bool`), `quality_flags` (`uint32`).
+5. **`option_chain_snapshots` / `option_chain_subminute` (`OPTION_CHAIN_SNAP`):** Same canonical fields (`cadence_sec = 60` baseline, `300`, or `< 60` sub-minute; `RAW_SNAPSHOT_ONLY` when uncomputed Greeks are absent), stored in columnar Parquet alongside PostgreSQL routing.

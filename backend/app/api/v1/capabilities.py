@@ -1,4 +1,4 @@
-"""Read-only Capability Coverage API endpoint enforcing fail-closed visibility."""
+"""Read-only Capability Coverage API endpoint enforcing fail-closed & seq-gap visibility."""
 
 from datetime import UTC, date, datetime
 from typing import Annotated, Literal
@@ -10,12 +10,21 @@ from sqlalchemy.orm import Session
 
 from backend.app.db.models import (
     DataCapabilityProfileModel,
+    DataQualityEventModel,
     DataSourceModel,
     ProviderEntitlementModel,
 )
 from backend.app.db.session import get_db
-from backend.app.domain.capabilities import DataCapabilityProfile, FeatureCapability
-from backend.app.domain.enums import CapabilityTier, EntitlementVerificationStatus
+from backend.app.domain.capabilities import (
+    DataCapabilityProfile,
+    FeatureCapability,
+    ProviderEntitlement,
+)
+from backend.app.domain.enums import (
+    CapabilityTier,
+    EntitlementApprovalStatus,
+    EntitlementVerificationStatus,
+)
 
 router = APIRouter(tags=["capabilities"])
 
@@ -31,7 +40,7 @@ class FeatureSupportStatusView(BaseModel):
 
 
 class SourceCapabilityCoverageView(BaseModel):
-    """Registered data source with its capability tier, entitlement, and feature matrix."""
+    """Registered source showing distinct capability verification, contractual approval & gaps."""
 
     model_config = ConfigDict(frozen=True)
 
@@ -49,10 +58,15 @@ class SourceCapabilityCoverageView(BaseModel):
     depth_levels: int
     snapshot_cadence_ms: int | None
     order_event_stream_available: bool
-    entitlement_status: str
-    approval_status: str | None
+    capability_verification_status: str
+    contractual_approval_status: str
+    entitlement_active: bool
+    permitted_storage: bool
+    permitted_display: bool
     permitted_simulation: bool
     redistribution_allowed: bool
+    has_unresolved_sequence_gaps: bool
+    unresolved_sequence_gap_symbols: list[str]
     effective_from: date
     features: list[FeatureSupportStatusView]
 
@@ -110,7 +124,7 @@ def _build_feature_matrix(profile: DataCapabilityProfile) -> list[FeatureSupport
 def get_data_capabilities(
     db: Annotated[Session, Depends(get_db)],
 ) -> CapabilityCoverageResponse:
-    """Return registered sources, capability profiles, entitlements, and feature coverage."""
+    """Return registered sources, capability verification, contractual approval, and gaps."""
     rows = db.execute(
         select(DataSourceModel, DataCapabilityProfileModel)
         .join(
@@ -125,8 +139,25 @@ def get_data_capabilities(
         for ent in db.execute(select(ProviderEntitlementModel)).scalars().all()
     }
 
+    open_gaps = db.execute(
+        select(DataQualityEventModel).where(
+            DataQualityEventModel.event_type == "SEQ_GAP",
+            DataQualityEventModel.recovery_status == "OPEN",
+        )
+    ).scalars().all()
+    gaps_by_source: dict[object, list[str]] = {}
+    for gap in open_gaps:
+        sym = gap.canonical_symbol or "<STREAM_UNSPECIFIED>"
+        gaps_by_source.setdefault(gap.source_id, [])
+        if sym not in gaps_by_source[gap.source_id]:
+            gaps_by_source[gap.source_id].append(sym)
+
+    today = datetime.now(UTC).date()
     views: list[SourceCapabilityCoverageView] = []
     for source, prof_row in rows:
+        gap_symbols = sorted(gaps_by_source.get(source.source_id, []))
+        has_gaps = len(gap_symbols) > 0
+
         profile = DataCapabilityProfile(
             profile_id=prof_row.profile_id,
             source_id=prof_row.source_id,
@@ -142,11 +173,36 @@ def get_data_capabilities(
             order_event_stream_available=prof_row.order_event_stream_avail,
             historical_depth_available=prof_row.historical_depth_available,
             historical_trade_available=prof_row.historical_trade_available,
+            has_sequence_gaps=has_gaps,
             effective_from=prof_row.effective_from,
             effective_to=prof_row.effective_to,
             entitlement_status=EntitlementVerificationStatus(prof_row.entitlement_status),
         )
-        ent = entitlements_by_source.get(source.source_id)
+        ent_row = entitlements_by_source.get(source.source_id)
+        entitlement_active = False
+        contractual_status = "MISSING"
+        if ent_row is not None:
+            contractual_status = ent_row.approval_status
+            ent_domain = ProviderEntitlement(
+                entitlement_id=ent_row.entitlement_id,
+                source_id=ent_row.source_id,
+                data_product=ent_row.data_product,
+                permitted_use=ent_row.permitted_use,
+                permitted_storage=ent_row.permitted_storage,
+                permitted_display=ent_row.permitted_display,
+                permitted_simulation=ent_row.permitted_simulation,
+                redistribution_allowed=ent_row.redistribution_allowed,
+                retention_limit_days=ent_row.retention_limit_days,
+                agreement_reference=ent_row.agreement_reference,
+                approval_status=EntitlementApprovalStatus(ent_row.approval_status),
+                effective_from=ent_row.effective_from,
+                effective_to=ent_row.effective_to,
+            )
+            entitlement_active = (
+                ent_domain.approval_status == EntitlementApprovalStatus.APPROVED
+                and ent_domain.is_active_on(today)
+            )
+
         views.append(
             SourceCapabilityCoverageView(
                 source_id=str(source.source_id),
@@ -163,10 +219,15 @@ def get_data_capabilities(
                 depth_levels=profile.depth_levels,
                 snapshot_cadence_ms=profile.snapshot_cadence_ms,
                 order_event_stream_available=profile.order_event_stream_available,
-                entitlement_status=profile.entitlement_status.value,
-                approval_status=ent.approval_status if ent else None,
-                permitted_simulation=ent.permitted_simulation if ent else False,
-                redistribution_allowed=ent.redistribution_allowed if ent else False,
+                capability_verification_status=profile.entitlement_status.value,
+                contractual_approval_status=contractual_status,
+                entitlement_active=entitlement_active,
+                permitted_storage=ent_row.permitted_storage if ent_row else False,
+                permitted_display=ent_row.permitted_display if ent_row else False,
+                permitted_simulation=ent_row.permitted_simulation if ent_row else False,
+                redistribution_allowed=ent_row.redistribution_allowed if ent_row else False,
+                has_unresolved_sequence_gaps=has_gaps,
+                unresolved_sequence_gap_symbols=gap_symbols,
                 effective_from=profile.effective_from,
                 features=_build_feature_matrix(profile),
             )

@@ -91,9 +91,30 @@ export function CapabilityCoveragePanel() {
                   <span>Aggressor: {src.aggressor_classification_mode}</span>
                   <span>Depth Levels: {src.depth_levels}</span>
                   <span>L3 Events: {src.order_event_stream_available ? "Yes" : "No"}</span>
-                  <span>Entitlement: {src.entitlement_status}</span>
+                  <span className="text-cyan-300">
+                    Capability Verification: {src.capability_verification_status}
+                  </span>
+                  <span
+                    className={
+                      src.contractual_approval_status === "APPROVED" && src.entitlement_active
+                        ? "text-emerald-300"
+                        : "text-rose-300"
+                    }
+                  >
+                    Contractual Approval: {src.contractual_approval_status}
+                    {src.entitlement_active ? "" : " (INACTIVE)"}
+                  </span>
+                  <span>Storage: {src.permitted_storage ? "Permitted" : "Blocked"}</span>
+                  <span>Display: {src.permitted_display ? "Permitted" : "Blocked"}</span>
                 </div>
               </div>
+
+              {src.has_unresolved_sequence_gaps ? (
+                <div className="mb-3 rounded border border-rose-700 bg-rose-950/70 px-3 py-2 text-xs text-rose-200">
+                  UNRESOLVED SEQUENCE GAP: Book state invalidated until explicit resynchronization
+                  for: {src.unresolved_sequence_gap_symbols.join(", ")}
+                </div>
+              ) : null}
 
               <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-3">
                 {src.features.map((feat) => (

@@ -166,8 +166,10 @@ try {
         "backend/app/main.py",
         "backend/app/db/migrations/versions/20261207_0001_initial_sprint1_foundation.py",
         "backend/app/db/migrations/versions/20261207_0002_sprint2_market_data_tables.py",
+        "backend/app/db/migrations/versions/20261208_0003_sprint2_qa_and_batch_integrity.py",
         "frontend/package.json",
-        "docs/MASTER_ARCHITECTURE.md"
+        "docs/MASTER_ARCHITECTURE.md",
+        "docs/SPRINT2_ACCEPTANCE_REPORT.md"
     )
     foreach ($req in $required) {
         if ($entries -notcontains $req) {
