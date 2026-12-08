@@ -384,6 +384,7 @@ class ContractDiscoveryService:
             determined_tick_size=row.determined_tick_size,
             source_circular_ref=row.source_circular_ref,
             observation_source=row.observation_source,
+            source_reference=row.source_reference,
             verification_status=VerificationStatus(row.verification_status),
             notes=row.notes,
         )
@@ -624,6 +625,14 @@ class ContractDiscoveryService:
                 f"{normalized_symbol} {query_date.year}-{query_date.month:02d}: "
                 "prior month-end closing index observation missing."
             )
+        elif (
+            monthly_fut_tick is not None
+            and monthly_fut_tick.verification_status == VerificationStatus.UNVERIFIED
+        ):
+            unavailable_reasons.append(
+                f"FUTIDX monthly tick determination for {normalized_symbol} "
+                f"{query_date.year}-{query_date.month:02d} is UNVERIFIED."
+            )
 
         scheme_rows = (
             session.execute(
@@ -791,6 +800,59 @@ class ContractDiscoveryService:
             lot = resolved_lot_rev.lot_size if resolved_lot_rev is not None else snap.lot_size
             tick = snap.tick_size
             is_synth = bool(snap.metadata_json.get("is_synthetic", False))
+
+            # Compare observed snapshot tick against applicable monthly FUTIDX determination
+            applicable_monthly = (
+                monthly_fut_tick
+                if (
+                    not is_exp
+                    or (
+                        snap.as_of_date.year == query_date.year
+                        and snap.as_of_date.month == query_date.month
+                    )
+                )
+                else self.resolve_futures_tick_determination(
+                    session,
+                    venue=inst.venue,
+                    base_symbol=inst.base_symbol,
+                    as_of_date=snap.as_of_date,
+                )
+            )
+            monthly_tick_val: Decimal | None = None
+            alignment_status: Literal[
+                "MATCHED_VERIFIED", "MISMATCH", "UNVERIFIED", "MONTHLY_UNAVAILABLE"
+            ] = "MONTHLY_UNAVAILABLE"
+            alignment_notes = (
+                "No monthly NSE/FAOP/67135 determination found for applicable month."
+            )
+            if applicable_monthly is not None:
+                monthly_tick_val = applicable_monthly.determined_tick_size
+                if tick != monthly_tick_val:
+                    alignment_status = "MISMATCH"
+                    alignment_notes = (
+                        f"Snapshot tick {tick} conflicts with monthly determination "
+                        f"{monthly_tick_val}; observed snapshot preserved."
+                    )
+                    unavailable_reasons.append(
+                        f"Tick size MISMATCH on {inst.canonical_symbol}: observed snapshot "
+                        f"tick={tick} vs monthly NSE/FAOP/67135 determination={monthly_tick_val} "
+                        "(snapshot preserved; agreement NOT verified)."
+                    )
+                elif (
+                    snap.verification_status == VerificationStatus.VERIFIED.value
+                    and applicable_monthly.verification_status == VerificationStatus.VERIFIED
+                ):
+                    alignment_status = "MATCHED_VERIFIED"
+                    alignment_notes = (
+                        "Observed verified snapshot tick matches verified monthly determination."
+                    )
+                else:
+                    alignment_status = "UNVERIFIED"
+                    alignment_notes = (
+                        "Tick values numerically match, but snapshot or monthly determination "
+                        "is UNVERIFIED."
+                    )
+
             spec_fut = FuturesContractSpec(
                 instrument_id=inst.instrument_id,
                 underlying_id=deriv.underlying_id,
@@ -815,6 +877,9 @@ class ContractDiscoveryService:
                 verification_status=VerificationStatus(deriv.verification_status),
                 is_synthetic=is_synth,
                 series_role=role,
+                monthly_determined_tick_size=monthly_tick_val,
+                tick_size_alignment_status=alignment_status,
+                tick_size_alignment_notes=alignment_notes,
             )
             futures_contracts.append(spec_fut)
             futures_symbol_by_expiry[deriv.expiry_date] = inst.canonical_symbol

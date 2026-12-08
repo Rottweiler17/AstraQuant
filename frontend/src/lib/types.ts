@@ -250,6 +250,7 @@ export interface MonthlyTickDetermination {
   determined_tick_size: string;
   source_circular_ref: string;
   observation_source: string;
+  source_reference: string;
   verification_status: VerificationStatus;
   notes: string;
 }
@@ -320,6 +321,13 @@ export interface FuturesContractSpec {
   verification_status: VerificationStatus;
   is_synthetic: boolean;
   series_role: "CURRENT" | "NEXT" | "FAR" | "EXPIRED";
+  monthly_determined_tick_size: string | null;
+  tick_size_alignment_status:
+    | "MATCHED_VERIFIED"
+    | "MISMATCH"
+    | "UNVERIFIED"
+    | "MONTHLY_UNAVAILABLE";
+  tick_size_alignment_notes: string;
 }
 
 export interface OptionsContractSpec {

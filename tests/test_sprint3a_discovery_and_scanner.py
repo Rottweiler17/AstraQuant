@@ -283,8 +283,59 @@ def test_monthly_futures_tick_determination_and_missing_fail_closed() -> None:
         _populate_master_contracts(session)
         discovery = ContractDiscoveryService()
 
-        # Reject intraday/same-month lookahead observation date
-        with pytest.raises(ValueError, match="strictly prior"):
+        # 1. Missing final-session calendar evidence fails closed (no Dec 2025 sessions yet)
+        with pytest.raises(ValueError, match="Missing final-session"):
+            record_monthly_tick_determination(
+                session,
+                base_symbol="NIFTY",
+                applicable_year=2026,
+                applicable_month=1,
+                observation_date=date(2025, 12, 31),
+                underlying_close_level=Decimal("29800"),
+                observation_source="NSE_INDEX_CLOSE",
+                source_reference="NSE_CM_CLOSE_20251231",
+            )
+
+        # Seed verified calendar sessions:
+        # - Dec 2025: 30 REGULAR, 31 REGULAR -> final session = 2025-12-31
+        # - Jan 2026: 30 REGULAR, 31 HOLIDAY (weekend) -> holiday-adjusted final = 2026-01-30
+        # - Feb 2026: 27 REGULAR, 28 HOLIDAY (weekend) -> holiday-adjusted final = 2026-02-27
+        # - Apr 2026: 29 REGULAR only (30 missing!) -> incomplete trailing calendar!
+        session.add_all(
+            [
+                ExchangeSessionModel(
+                    venue="NSE", session_date=date(2025, 12, 30), session_type="REGULAR"
+                ),
+                ExchangeSessionModel(
+                    venue="NSE", session_date=date(2025, 12, 31), session_type="REGULAR"
+                ),
+                ExchangeSessionModel(
+                    venue="NSE", session_date=date(2026, 1, 30), session_type="REGULAR"
+                ),
+                ExchangeSessionModel(
+                    venue="NSE",
+                    session_date=date(2026, 1, 31),
+                    session_type="HOLIDAY",
+                    notes="Saturday",
+                ),
+                ExchangeSessionModel(
+                    venue="NSE", session_date=date(2026, 2, 27), session_type="REGULAR"
+                ),
+                ExchangeSessionModel(
+                    venue="NSE",
+                    session_date=date(2026, 2, 28),
+                    session_type="HOLIDAY",
+                    notes="Saturday",
+                ),
+                ExchangeSessionModel(
+                    venue="NSE", session_date=date(2026, 4, 29), session_type="REGULAR"
+                ),
+            ]
+        )
+        session.commit()
+
+        # 2. Reject intraday/same-month lookahead observation date
+        with pytest.raises(ValueError, match="inside preceding month"):
             record_monthly_tick_determination(
                 session,
                 base_symbol="NIFTY",
@@ -293,12 +344,85 @@ def test_monthly_futures_tick_determination_and_missing_fail_closed() -> None:
                 observation_date=date(2026, 1, 15),
                 underlying_close_level=Decimal("25000"),
                 observation_source="INVALID_INTRAMONTH",
+                source_reference="INVALID_REF",
             )
 
-        # Tier boundary test:
+        # 3. Reject earlier-than-final-session observation (Dec 30 when Dec 31 is REGULAR)
+        with pytest.raises(ValueError, match="actual final trading session"):
+            record_monthly_tick_determination(
+                session,
+                base_symbol="NIFTY",
+                applicable_year=2026,
+                applicable_month=1,
+                observation_date=date(2025, 12, 30),
+                underlying_close_level=Decimal("29750"),
+                observation_source="NSE_INDEX_CLOSE",
+                source_reference="NSE_CM_CLOSE_20251230",
+            )
+
+        # 4. Reject incomplete trailing calendar evidence (Apr 29 regular, Apr 30 missing)
+        with pytest.raises(ValueError, match="Incomplete trailing exchange_sessions"):
+            record_monthly_tick_determination(
+                session,
+                base_symbol="NIFTY",
+                applicable_year=2026,
+                applicable_month=5,
+                observation_date=date(2026, 4, 29),
+                underlying_close_level=Decimal("24800"),
+                observation_source="NSE_INDEX_CLOSE",
+                source_reference="NSE_CM_CLOSE_20260429",
+            )
+
+        # 5. Reject blank observation_source or source_reference
+        with pytest.raises(ValueError, match="observation_source"):
+            record_monthly_tick_determination(
+                session,
+                base_symbol="NIFTY",
+                applicable_year=2026,
+                applicable_month=1,
+                observation_date=date(2025, 12, 31),
+                underlying_close_level=Decimal("29800"),
+                observation_source="   ",
+                source_reference="NSE_CM_CLOSE_20251231",
+            )
+        with pytest.raises(ValueError, match="source_reference"):
+            record_monthly_tick_determination(
+                session,
+                base_symbol="NIFTY",
+                applicable_year=2026,
+                applicable_month=1,
+                observation_date=date(2025, 12, 31),
+                underlying_close_level=Decimal("29800"),
+                observation_source="NSE_INDEX_CLOSE",
+                source_reference="",
+            )
+
+        # 6. Default/UNVERIFIED observations MUST remain UNVERIFIED even when calendar is verified
+        unver_row = record_monthly_tick_determination(
+            session,
+            base_symbol="BANKNIFTY",
+            applicable_year=2026,
+            applicable_month=1,
+            observation_date=date(2025, 12, 31),
+            underlying_close_level=Decimal("52100"),
+            observation_source="SYNTHETIC_FEED",
+            source_reference="SYNTH_REF_20251231",
+        )
+        assert unver_row.verification_status == VerificationStatus.UNVERIFIED.value
+        assert unver_row.source_reference == "SYNTH_REF_20251231"
+        bn_res = discovery.discover_contracts(
+            session, base_symbol="BANKNIFTY", as_of_date=date(2026, 1, 15)
+        )
+        assert bn_res.monthly_fut_tick_determination is not None
+        assert bn_res.monthly_fut_tick_determination.verification_status == (
+            VerificationStatus.UNVERIFIED
+        )
+        assert any("UNVERIFIED" in r for r in bn_res.unavailable_reasons)
+
+        # 7. Valid final-session + holiday-adjusted final-session observations succeed cleanly:
         # Jan 2026 based on 2025-12-31 close 29,800 -> 0.10
-        # Feb 2026 based on 2026-01-30 close 30,250 -> 0.20 (crossed 30,000 slab)
-        # Mar 2026 based on 2026-02-27 close 14,900 -> 0.05 (<= 15,000 slab)
+        # Feb 2026 based on holiday-adjusted final 2026-01-30 close 30,250 -> 0.20
+        # Mar 2026 based on holiday-adjusted final 2026-02-27 close 14,900 -> 0.05
         record_monthly_tick_determination(
             session,
             base_symbol="NIFTY",
@@ -307,6 +431,8 @@ def test_monthly_futures_tick_determination_and_missing_fail_closed() -> None:
             observation_date=date(2025, 12, 31),
             underlying_close_level=Decimal("29800"),
             observation_source="SYNTHETIC_MONTH_END",
+            source_reference="SYNTH_CLS_20251231",
+            verification_status=VerificationStatus.VERIFIED,
         )
         record_monthly_tick_determination(
             session,
@@ -316,6 +442,8 @@ def test_monthly_futures_tick_determination_and_missing_fail_closed() -> None:
             observation_date=date(2026, 1, 30),
             underlying_close_level=Decimal("30250"),
             observation_source="SYNTHETIC_MONTH_END",
+            source_reference="SYNTH_CLS_20260130",
+            verification_status=VerificationStatus.VERIFIED,
         )
         record_monthly_tick_determination(
             session,
@@ -325,6 +453,8 @@ def test_monthly_futures_tick_determination_and_missing_fail_closed() -> None:
             observation_date=date(2026, 2, 27),
             underlying_close_level=Decimal("14900"),
             observation_source="SYNTHETIC_MONTH_END",
+            source_reference="SYNTH_CLS_20260227",
+            verification_status=VerificationStatus.VERIFIED,
         )
 
         # Even if current spot reference_price=31000 on 2026-01-15, Jan tick stays 0.10!
@@ -337,6 +467,11 @@ def test_monthly_futures_tick_determination_and_missing_fail_closed() -> None:
         assert res_jan.monthly_fut_tick_determination is not None
         assert res_jan.monthly_fut_tick_determination.determined_tick_size == Decimal("0.10")
         assert res_jan.monthly_fut_tick_determination.observation_date == date(2025, 12, 31)
+        assert res_jan.monthly_fut_tick_determination.source_reference == "SYNTH_CLS_20251231"
+        assert (
+            res_jan.monthly_fut_tick_determination.verification_status
+            == VerificationStatus.VERIFIED
+        )
 
         res_feb = discovery.discover_contracts(
             session,
@@ -376,6 +511,149 @@ def test_monthly_futures_tick_determination_and_missing_fail_closed() -> None:
     meta["engine"].dispose()
 
 
+def test_futures_snapshot_vs_monthly_tick_alignment_and_mismatch() -> None:
+    factory, meta = _build_fixture_db()
+    with factory() as session:
+        seed_nse_reference_rules(session)
+        svc = ContractMasterIngestionService()
+        discovery = ContractDiscoveryService()
+
+        session.add_all(
+            [
+                ExchangeSessionModel(
+                    venue="NSE", session_date=date(2025, 12, 31), session_type="REGULAR"
+                ),
+                ExchangeSessionModel(
+                    venue="NSE", session_date=date(2026, 1, 30), session_type="REGULAR"
+                ),
+                ExchangeSessionModel(
+                    venue="NSE", session_date=date(2026, 1, 31), session_type="HOLIDAY"
+                ),
+            ]
+        )
+        session.commit()
+
+        # Verified monthly close on 2025-12-31 = 24,500 -> 0.10 for Jan 2026
+        record_monthly_tick_determination(
+            session,
+            base_symbol="NIFTY",
+            applicable_year=2026,
+            applicable_month=1,
+            observation_date=date(2025, 12, 31),
+            underlying_close_level=Decimal("24500"),
+            observation_source="SYNTHETIC_MONTH_END",
+            source_reference="SYNTH_CLS_20251231",
+            verification_status=VerificationStatus.VERIFIED,
+        )
+        # Monthly close on 2026-01-30 = 30,500 -> 0.20 for Feb 2026, kept UNVERIFIED for BN
+        record_monthly_tick_determination(
+            session,
+            base_symbol="NIFTY",
+            applicable_year=2026,
+            applicable_month=2,
+            observation_date=date(2026, 1, 30),
+            underlying_close_level=Decimal("30500"),
+            observation_source="SYNTHETIC_MONTH_END",
+            source_reference="SYNTH_CLS_20260130",
+            verification_status=VerificationStatus.VERIFIED,
+        )
+        record_monthly_tick_determination(
+            session,
+            base_symbol="BANKNIFTY",
+            applicable_year=2026,
+            applicable_month=1,
+            observation_date=date(2025, 12, 31),
+            underlying_close_level=Decimal("51000"),
+            observation_source="SYNTHETIC_UNVERIFIED",
+            source_reference="SYNTH_BN_20251231",
+            verification_status=VerificationStatus.UNVERIFIED,
+        )
+
+        # Ingest matching Jan NIFTY FUT snapshot (0.10) vs conflicting Feb NIFTY FUT snapshot (0.05)
+        svc.ingest_snapshot_records(
+            session,
+            [
+                InstrumentMasterSnapshotRecord(
+                    base_symbol="NIFTY",
+                    contract_type=ContractType.FUT,
+                    expiry_date=date(2026, 2, 24),
+                    expiry_cycle=ExpiryCycle.MONTHLY,
+                    as_of_date=date(2026, 1, 15),
+                    provider_id="NSE_MASTER",
+                    provider_token="FUT_JAN",
+                    lot_size=65,
+                    tick_size=Decimal("0.10"),
+                    verification_status=VerificationStatus.VERIFIED,
+                )
+            ],
+        )
+        svc.ingest_snapshot_records(
+            session,
+            [
+                InstrumentMasterSnapshotRecord(
+                    base_symbol="NIFTY",
+                    contract_type=ContractType.FUT,
+                    expiry_date=date(2026, 2, 24),
+                    expiry_cycle=ExpiryCycle.MONTHLY,
+                    as_of_date=date(2026, 2, 5),
+                    provider_id="NSE_MASTER",
+                    provider_token="FUT_JAN",
+                    lot_size=65,
+                    tick_size=Decimal("0.05"),
+                    verification_status=VerificationStatus.VERIFIED,
+                )
+            ],
+        )
+        svc.ingest_snapshot_records(
+            session,
+            [
+                InstrumentMasterSnapshotRecord(
+                    base_symbol="BANKNIFTY",
+                    contract_type=ContractType.FUT,
+                    expiry_date=date(2026, 1, 27),
+                    expiry_cycle=ExpiryCycle.MONTHLY,
+                    as_of_date=date(2026, 1, 15),
+                    provider_id="NSE_MASTER",
+                    provider_token="FUT_BN_JAN",
+                    lot_size=30,
+                    tick_size=Decimal("0.20"),
+                    verification_status=VerificationStatus.VERIFIED,
+                )
+            ],
+        )
+
+        # 1. Verified agreement in Jan 2026
+        res_match = discovery.discover_contracts(
+            session, base_symbol="NIFTY", as_of_date=date(2026, 1, 15)
+        )
+        jan_fut = res_match.futures_contracts[0]
+        assert jan_fut.tick_size == Decimal("0.10")
+        assert jan_fut.monthly_determined_tick_size == Decimal("0.10")
+        assert jan_fut.tick_size_alignment_status == "MATCHED_VERIFIED"
+        assert not any("MISMATCH" in r for r in res_match.unavailable_reasons)
+
+        # 2. Mismatch in Feb 2026 (snapshot 0.05 vs monthly 0.20): preserves BOTH values & flags!
+        res_mismatch = discovery.discover_contracts(
+            session, base_symbol="NIFTY", as_of_date=date(2026, 2, 5)
+        )
+        feb_fut = res_mismatch.futures_contracts[0]
+        assert feb_fut.tick_size == Decimal("0.05")  # Snapshot preserved!
+        assert feb_fut.monthly_determined_tick_size == Decimal("0.20")  # Monthly preserved!
+        assert res_mismatch.monthly_fut_tick_determination is not None
+        assert res_mismatch.monthly_fut_tick_determination.determined_tick_size == Decimal("0.20")
+        assert feb_fut.tick_size_alignment_status == "MISMATCH"
+        assert any("Tick size MISMATCH" in r for r in res_mismatch.unavailable_reasons)
+
+        # 3. Matching numbers (0.20 == 0.20) with UNVERIFIED monthly determination NEVER verified!
+        res_unver = discovery.discover_contracts(
+            session, base_symbol="BANKNIFTY", as_of_date=date(2026, 1, 15)
+        )
+        bn_fut = res_unver.futures_contracts[0]
+        assert bn_fut.tick_size == Decimal("0.20")
+        assert bn_fut.tick_size_alignment_status == "UNVERIFIED"
+    meta["engine"].dispose()
+
+
 def test_discovery_futures_roles_atm_master_filter_and_scanner_contract_lots(
     tmp_path: Path,
 ) -> None:
@@ -385,6 +663,20 @@ def test_discovery_futures_roles_atm_master_filter_and_scanner_contract_lots(
 
     with factory() as session:
         syms = _populate_master_contracts(session)
+        session.add_all(
+            [
+                ExchangeSessionModel(
+                    venue="NSE", session_date=date(2025, 12, 30), session_type="REGULAR"
+                ),
+                ExchangeSessionModel(
+                    venue="NSE", session_date=date(2025, 12, 31), session_type="REGULAR"
+                ),
+                ExchangeSessionModel(
+                    venue="NSE", session_date=date(2026, 1, 27), session_type="REGULAR"
+                ),
+            ]
+        )
+        session.commit()
         record_monthly_tick_determination(
             session,
             base_symbol="NIFTY",
@@ -393,19 +685,9 @@ def test_discovery_futures_roles_atm_master_filter_and_scanner_contract_lots(
             observation_date=date(2025, 12, 31),
             underlying_close_level=Decimal("24500"),
             observation_source="SYNTHETIC_MONTH_END",
+            source_reference="SYNTH_CLS_20251231",
+            verification_status=VerificationStatus.VERIFIED,
         )
-        # Ensure trading calendar covers Dec 30 & Jan 27 cleanly
-        session.add_all(
-            [
-                ExchangeSessionModel(
-                    venue="NSE", session_date=date(2025, 12, 30), session_type="REGULAR"
-                ),
-                ExchangeSessionModel(
-                    venue="NSE", session_date=date(2026, 1, 27), session_type="REGULAR"
-                ),
-            ]
-        )
-        session.commit()
 
         discovery = ContractDiscoveryService()
         res = discovery.discover_contracts(

@@ -132,7 +132,8 @@ class MonthlyTickDetermination(BaseModel):
     determined_tick_size: Decimal = Field(gt=Decimal("0"))
     source_circular_ref: str = "NSE/FAOP/67135"
     observation_source: str
-    verification_status: VerificationStatus = VerificationStatus.VERIFIED
+    source_reference: str
+    verification_status: VerificationStatus = VerificationStatus.UNVERIFIED
     notes: str = ""
 
 
@@ -208,9 +209,17 @@ class DerivativeContractSpec(BaseModel):
 
 
 class FuturesContractSpec(DerivativeContractSpec):
-    """Futures contract specification with relative series role (CURRENT, NEXT, FAR, EXPIRED)."""
+    """Futures contract specification with relative series role and tick alignment check."""
 
     series_role: FuturesSeriesRole
+    monthly_determined_tick_size: Decimal | None = None
+    tick_size_alignment_status: Literal[
+        "MATCHED_VERIFIED",
+        "MISMATCH",
+        "UNVERIFIED",
+        "MONTHLY_UNAVAILABLE",
+    ] = "MONTHLY_UNAVAILABLE"
+    tick_size_alignment_notes: str = ""
 
     @field_validator("contract_type")
     @classmethod

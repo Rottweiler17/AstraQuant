@@ -6,39 +6,34 @@ This document maintains a structured, copy-paste-ready engineering status report
 
 ---
 
-## Latest Report — Sprint 3A: Architect Review Corrections Implemented & Verified
+## Latest Report — Sprint 3A: Final Architect Review Corrections Implemented & Verified
 
 ```markdown
-# AstraQuant — Sprint 3A Architect Review Correction Report
-Date: 2026-12-08 | Phase: Sprint 3A (Review Corrections 1–6 Completed) | Status: STOPPED FOR PRINCIPAL ARCHITECT SIGN-OFF BEFORE SPRINT 3B
+# AstraQuant — Sprint 3A Final Correction Report
+Date: 2026-12-08 | Phase: Sprint 3A (Final Review Corrections Completed) | Status: STOPPED FOR PRINCIPAL ARCHITECT SIGN-OFF BEFORE SPRINT 3B
 
-## 1. Architect Corrections Implemented (Strictly Within Sprint 3A)
-1. **Contract-Specific Lot-Size Transitions (`NSE/FAOP/70616` & Master Precedence):**
-   - Extended `lot_size_history` (Alembic `20261208_0007`) with `expiry_cycle`, `contract_expiry_from`, and `contract_expiry_to`, replacing single underlying-wide date lookup with `resolve_contract_lot_size()`.
-   - Precedence strictly preserves authoritative `VERIFIED` `instrument_snapshots.lot_size` (`lot_size_source="MASTER_SNAPSHOT"`), then resolves contract/cycle circular rules (correctly handling Dec 2025 simultaneous split lots: NIFTY Dec-23 weekly=`75`, Jan-06 weekly=`65`, Dec-30 monthly=`75`, Jan-27 monthly=`65`, BANKNIFTY Dec-30 monthly=`35`, Jan-27 monthly=`30`, and quarterly rollover at `2025-12-30` EOD), while returning `None`/`UNVERIFIED` without flattening ambiguous dates or extrapolating missing history.
-   - Updated `OptionChainScannerService` to resolve `historical_lot_size` and `lot_size_source` per contract identity, `expiry_cycle`, and `expiry_date`.
-2. **Fail-Closed Expiry Holiday Validation:**
-   - Reworked `_derive_holiday_adjusted_expiry()` to require explicit `exchange_sessions` records for both the scheduled date and any preceding trading session, skipping consecutive verified `HOLIDAY` rows and failing closed as `UNVERIFIED` / `UNAVAILABLE` whenever any required calendar date is missing (zero weekday heuristics).
-3. **Historical Strike Scheme Provenance:**
-   - Kept `NSE/FAOP/55756` (`BANKNIFTY` weekly `2023-03-24..2024-11-13`, `100` interval, `12-1-12`) `VERIFIED` and marked historical `strike_schemes` entries lacking verified superseding effective circular IDs (`NIFTY 35-1-35`, `BANKNIFTY 50-1-50` / quarterly `5-1-5`) explicitly `UNVERIFIED` with `unavailable_reasons` warnings; persisted contract-master strikes remain sole source of discovered strikes.
-4. **Monthly Futures Tick-Size Observations (`NSE/FAOP/67135`):**
-   - Added `monthly_index_tick_determinations` (Alembic `20261208_0007`), `record_monthly_tick_determination()` (enforcing `observation_date < month_start`), and `resolve_futures_tick_determination()`: prior month-end close slab determines `FUTIDX` tick size for the entire following month; missing observations fail closed instead of substituting current-day spot prices; `OPTIDX` `0.05` remains separate.
-5. **Official `NEATFO` Core Parser Validation & Compatibility Honesty:**
-   - Reworked `parse_neatfo_contract_txt()` to validate `NEATFO|VV.RR.SS` header and official columns `0..9` (`Token`, `AssetToken`, `InstrumentName`, `Symbol`, `Series`, `ExpiryDate` seconds from `1980-01-01 00:00:00 UTC`, `StrikePrice` paise `/100`, `OptionType` `CE`/`PE`/blank/`XX`, `Category`, `CALevel`), require explicit `trailing_field_map` (`>= 10`) for lot/tick offsets, reject malformed/unknown rows cleanly, filter `NSETEST`, and explicitly stamp parser compatibility **`UNVERIFIED`** (`MasterIngestionSummary.parser_compatibility_status`) because trailing NNF offsets `>= 10` could not be independently verified from primary NSE NNF PDFs.
+## 1. Final Corrections Implemented (Strictly Within Sprint 3A)
+1. **Final-Session Calendar Validation & Provenance in `record_monthly_tick_determination()`:**
+   - Added traceable `source_reference` column to `monthly_index_tick_determinations` (`20261208_0008`) and changed default `verification_status` to `UNVERIFIED` (never auto-promoting caller inputs to `VERIFIED`).
+   - Enforced preceding-month `exchange_sessions` calendar proof: validates non-empty `observation_source` + `source_reference` + `source_circular_ref`, handles holiday-adjusted final trading sessions, rejects earlier-than-final-session observations, and fails closed when preceding-month final-session calendar evidence is missing or trailing month-end days lack explicit session records.
+2. **Futures Snapshot vs Monthly Tick Determination Cross-Check (`discover_contracts()`):**
+   - Added `monthly_determined_tick_size`, `tick_size_alignment_status` (`MATCHED_VERIFIED`, `MISMATCH`, `UNVERIFIED`, `MONTHLY_UNAVAILABLE`), and `tick_size_alignment_notes` to `FuturesContractSpec`.
+   - Preserves observed snapshot `tick_size` and monthly determination untouched, flags conflicts explicitly in `unavailable_reasons`, and never claims `MATCHED_VERIFIED` when values conflict or either source is `UNVERIFIED`.
+3. **Prior Sprint 3A Corrections Preserved:**
+   - Contract-specific `NSE/FAOP/70616` lot transitions (`20261208_0007`), fail-closed holiday calendar (`_derive_holiday_adjusted_expiry`), `UNVERIFIED` historical strike schemes post-`55756`, and honest `UNVERIFIED` trailing-field `NEATFO` core parser validation.
 
 ## 2. Verification & Observed Outputs (Post Final Edits)
 - **Backend Automated Suite (`PYTHONDONTWRITEBYTECODE=1`):**
-  - `uv run pytest -q` -> `61 passed, 1 warning in 23.39s` (`tests/test_database_and_migrations.py`, `tests/test_sprint3a_contract_master.py`, `tests/test_sprint3a_discovery_and_scanner.py`, plus all Sprint 1 & 2 suites).
+  - `uv run pytest -q` -> `62 passed, 1 warning in 16.12s` (`StarletteDeprecationWarning` on httpx client; 0 failures, 0 skipped; covers `tests/test_database_and_migrations.py`, `tests/test_sprint3a_contract_master.py`, `tests/test_sprint3a_discovery_and_scanner.py`, plus all Sprint 1 & 2 suites).
   - `uv run ruff check .` -> `All checks passed!`
-  - `uv run mypy backend` -> `Success: no issues found in 50 source files`
+  - `uv run mypy backend` -> `Success: no issues found in 51 source files`
 - **Frontend Automated Suite:**
   - `npm run typecheck` (`tsc --noEmit`) -> Exit `0`; `npm run lint` (`eslint .`) -> Exit `0`; `npm test` (`vitest run`) -> `Test Files 1 passed (1)`, `Tests 7 passed (7)`; `npm run build` (`next build`) -> Exit `0`, `8/8` static routes including `/contracts`.
 - **Live PostgreSQL / TimescaleDB Verification (`5433 -> 5432`):**
-  - `uv run alembic upgrade head` -> `Running upgrade 20261208_0006 -> 20261208_0007`; `uv run alembic current` -> `20261208_0007 (head)`.
-  - Verified live `resolve_contract_lot_size` outputs on `2025-12-15` (`NIFTY_DEC23_WK_DEC15: 75`, `NIFTY_JAN06_WK_DEC15: 65`, `BN_DEC30_MO_DEC15: 35`, `BN_JAN27_MO_DEC15: 30`) and quarterly `2026-03-31` rollover (`NIFTY_QTR_DEC30_vs_DEC31: 75 65`).
+  - `uv run alembic upgrade head` -> `Running upgrade 20261208_0007 -> 20261208_0008`; `uv run alembic current` -> `20261208_0008 (head)`.
 
 ## 3. Requested Next Step
-Review the Sprint 3A correction report, regression tests, updated documentation, and `D:\Trading\AstraQuant_Sprint3A.zip`, issue Sprint 3A approval, and authorize **Sprint 3B**.
+Review the updated Sprint 3A implementation, regression tests, updated documentation, and `D:\Trading\AstraQuant_Sprint3A.zip`, issue Sprint 3A sign-off, and authorize **Sprint 3B**.
 ```
 
 ---

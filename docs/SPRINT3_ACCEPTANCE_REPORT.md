@@ -1,7 +1,7 @@
 # AstraQuant — Sprint 3A Acceptance Report
 
 **Phase:** Sprint 3A — NSE Futures & Options Reference Verification and Contract Master Foundation  
-**Status:** Review Corrections Applied & Verified — Awaiting Principal Architect Sign-Off Before Sprint 3B  
+**Status:** Final Review Corrections Applied & Verified — Awaiting Principal Architect Sign-Off Before Sprint 3B  
 **Authoritative Architecture:** `docs/MASTER_ARCHITECTURE.md`  
 
 ---
@@ -24,15 +24,17 @@
   - `NSE/FAOP/55756` (`BANKNIFTY` weekly `100` interval `12-1-12` effective `2023-03-24..2024-11-13`) is `VERIFIED`.
   - Current `NIFTY` (`50`, `35-1-35`) and `BANKNIFTY` (`100` `50-1-50` / `1000` `5-1-5`) strike schemes lack verified historical effective-date circular numbers (`REF-GAP-003`) and are explicitly marked **`UNVERIFIED`**, surfaced via `unavailable_reasons`, and never used to fabricate strikes.
 - **NSE Monthly `FUTIDX` Tick Size Determination (`NSE/FAOP/67135`):**
-  - Stored in `monthly_index_tick_determinations` keyed by `(venue, base_symbol, applicable_year, applicable_month)` with `observation_date` strictly prior to month start (`NSE/FAOP/67135` month-end index close slab: `<=15,000 -> 0.05`, `<=30,000 -> 0.10`, `>30,000 -> 0.20`). Missing monthly observations fail closed (never substituted with current-day prices); `OPTIDX` tick size remains separately uniform `0.05`.
+  - Stored in `monthly_index_tick_determinations` keyed by `(venue, base_symbol, applicable_year, applicable_month)` with explicit `source_reference`, `observation_source`, and default `UNVERIFIED` verification status (`20261208_0008`).
+  - `record_monthly_tick_determination()` validates `observation_date` strictly against verified `exchange_sessions` records for the preceding month: requires complete trailing calendar proof, handles holiday-adjusted month-ends cleanly, rejects earlier-than-final-session observations, fails closed on missing final-session calendar evidence, requires non-empty `observation_source` + traceable `source_reference`, and never auto-promotes caller inputs to `VERIFIED`.
+  - During futures discovery (`discover_contracts()`), each `FuturesContractSpec` compares its observed snapshot `tick_size` against the applicable month's `MonthlyTickDetermination` (`tick_size_alignment_status`: `MATCHED_VERIFIED`, `MISMATCH`, `UNVERIFIED`, `MONTHLY_UNAVAILABLE`), preserving both values untouched, flagging conflicts explicitly in `unavailable_reasons`, and never claiming verified agreement on mismatch or unverified inputs; `OPTIDX` tick size remains separately uniform `0.05`.
 - **NEATFO Parser Status (`REF-EXCH-001H`):**
   - Core columns `0..9` (`Token`, `AssetToken`, `InstrumentName`, `Symbol`, `Series`, `ExpiryDate` epoch seconds since `1980-01-01 00:00:00 UTC`, `StrikePrice` paise `/100`, `OptionType` `CE`/`PE`/blank/`XX`, `Category`, `CALevel`) and trailing `NSETEST` filtering match verified NSE specs; trailing lot/tick column indices (`>= 10`) vary across NNF `VV.RR.SS` versions and were NOT independently verified against a primary NNF PDF. Therefore `parse_neatfo_contract_txt()` explicitly marks parser compatibility **`UNVERIFIED`** (`MasterIngestionSummary.parser_compatibility_status`) and rejects malformed or unmapped inputs.
 - **Deferred Sprint 3B Rate Benchmarks:** RBI 91-day T-Bill (`REF-RATE-001`) and FBIL Overnight MIBOR (`REF-RATE-002`) remain pending dependencies with zero pricing/rate/Greeks/order-flow code in Sprint 3A.
 
 ## 2. Verification & Observed Outputs
 
-- **Backend Automated Suite:** `uv run pytest -q` -> **`61 passed, 1 warning in 23.39s`** (`tests/test_sprint3a_contract_master.py`, `tests/test_sprint3a_discovery_and_scanner.py`, `tests/test_database_and_migrations.py`, plus all Sprint 1 & Sprint 2 tests); `uv run ruff check .` -> `All checks passed!`; `uv run mypy backend` -> `Success: no issues found in 50 source files`.
-- **Frontend Automated Suite:** `npm run typecheck` -> Exit `0`; `npm run lint` -> Exit `0`; `npm test` (`vitest run`) -> `Test Files 1 passed (1)`, `Tests 7 passed (7)`; `npm run build` (`next build`) -> Exit `0`, `8/8` static routes compiled.
+- **Backend Automated Suite (`PYTHONDONTWRITEBYTECODE=1`):** `uv run pytest -q` -> **`62 passed, 1 warning in 16.12s`** (`StarletteDeprecationWarning: Using httpx with starlette.testclient is deprecated; install httpx2 instead.`; covers `tests/test_sprint3a_contract_master.py`, `tests/test_sprint3a_discovery_and_scanner.py`, `tests/test_database_and_migrations.py`, plus all Sprint 1 & Sprint 2 tests); `uv run ruff check .` -> `All checks passed!`; `uv run mypy backend` -> `Success: no issues found in 51 source files`.
+- **Frontend Automated Suite:** `npm run typecheck` (`tsc --noEmit`) -> Exit `0`; `npm run lint` (`eslint .`) -> Exit `0`; `npm test` (`vitest run`) -> `Test Files 1 passed (1)`, `Tests 7 passed (7)`; `npm run build` (`next build`) -> Exit `0`, `8/8` static routes compiled (`/`, `/_not-found`, `/capabilities`, `/contracts`, `/data-health`, `/instruments`).
 - **Live PostgreSQL / TimescaleDB Verification (`5433 -> 5432`):**
-  - `uv run alembic upgrade head` -> `20261208_0006 -> 20261208_0007 (head)`.
+  - `uv run alembic upgrade head` -> `Running upgrade 20261208_0007 -> 20261208_0008`; `uv run alembic current` -> `20261208_0008 (head)`.
   - `seed_nse_reference_rules` + `resolve_contract_lot_size` on `2025-12-15`: `NIFTY WEEKLY 2025-12-23 -> 75`, `NIFTY WEEKLY 2026-01-06 -> 65`, `BANKNIFTY MONTHLY 2025-12-30 -> 35`, `BANKNIFTY MONTHLY 2026-01-27 -> 30`, `NIFTY QUARTERLY 2026-03-31` (`2025-12-30 -> 75` vs `2025-12-31 -> 65`).

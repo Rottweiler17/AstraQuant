@@ -239,8 +239,11 @@ class MonthlyIndexTickDeterminationModel(Base):
         Text, nullable=False, default="NSE/FAOP/67135"
     )
     observation_source: Mapped[str] = mapped_column(Text, nullable=False)
+    source_reference: Mapped[str] = mapped_column(
+        Text, nullable=False, default="", server_default=""
+    )
     verification_status: Mapped[str] = mapped_column(
-        Text, nullable=False, default="VERIFIED", server_default="VERIFIED"
+        Text, nullable=False, default="UNVERIFIED", server_default="UNVERIFIED"
     )
     notes: Mapped[str] = mapped_column(Text, nullable=False, default="", server_default="")
 

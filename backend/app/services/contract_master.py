@@ -1,5 +1,6 @@
 """NSE reference rules seeding and immutable NEATFO/CSV/JSON contract-master ingestion."""
 
+import calendar
 import hashlib
 import json
 from collections.abc import Mapping, Sequence
@@ -15,6 +16,7 @@ from backend.app.core.exceptions import ImmutableBatchConflictError
 from backend.app.db.models import (
     ContractSpecificationModel,
     DerivativesContractModel,
+    ExchangeSessionModel,
     ExpiryCalendarModel,
     FuturesOptionsLinkModel,
     InstrumentModel,
@@ -100,6 +102,9 @@ def determine_futidx_tick_for_level(underlying_close_level: Decimal) -> Decimal:
     return Decimal("0.20")
 
 
+_VALID_TRADING_SESSIONS = frozenset({"REGULAR", "SPECIAL_MUHURAT", "TRADING"})
+
+
 def record_monthly_tick_determination(
     session: Session,
     *,
@@ -110,39 +115,116 @@ def record_monthly_tick_determination(
     observation_date: date,
     underlying_close_level: Decimal,
     observation_source: str,
-    verification_status: VerificationStatus = VerificationStatus.VERIFIED,
+    source_reference: str,
+    verification_status: VerificationStatus = VerificationStatus.UNVERIFIED,
     source_circular_ref: str = "NSE/FAOP/67135",
     notes: str = "",
 ) -> MonthlyIndexTickDeterminationModel:
-    """Persist an audited prior-month-end close observation governing next month's FUTIDX tick."""
-    month_start = date(applicable_year, applicable_month, 1)
-    if observation_date >= month_start:
+    """Persist a prior month-end close observation validated against exchange_sessions.
+
+    Enforces:
+      - Non-empty observation_source, source_reference, and source_circular_ref.
+      - Complete exchange_sessions evidence for the preceding month's final trading session.
+      - observation_date strictly equals that preceding month's actual final trading session.
+      - Caller observations default to UNVERIFIED (never auto-promoted to VERIFIED).
+    """
+    norm_source = observation_source.strip()
+    norm_ref = source_reference.strip()
+    norm_circular = source_circular_ref.strip()
+    if not norm_source or norm_source.upper() in ("UNKNOWN", "N/A", "NONE"):
+        raise ValueError("observation_source must be a non-empty traceable source name")
+    if not norm_ref or norm_ref.upper() in ("UNKNOWN", "N/A", "NONE"):
+        raise ValueError("source_reference must be a non-empty traceable reference")
+    if not norm_circular:
+        raise ValueError("source_circular_ref must be non-empty")
+
+    prev_year, prev_month = (
+        (applicable_year - 1, 12)
+        if applicable_month == 1
+        else (applicable_year, applicable_month - 1)
+    )
+    prev_start = date(prev_year, prev_month, 1)
+    prev_end = date(prev_year, prev_month, calendar.monthrange(prev_year, prev_month)[1])
+    if not (prev_start <= observation_date <= prev_end):
         raise ValueError(
-            f"NSE/FAOP/67135 requires observation_date ({observation_date}) strictly prior to "
-            f"applicable month start ({month_start})"
+            f"NSE/FAOP/67135 requires observation_date ({observation_date.isoformat()}) inside "
+            f"preceding month [{prev_start.isoformat()}, {prev_end.isoformat()}]"
         )
+
+    norm_venue = venue.strip().upper()
+    prev_sessions = {
+        row.session_date: row
+        for row in session.execute(
+            select(ExchangeSessionModel).where(
+                ExchangeSessionModel.venue == norm_venue,
+                ExchangeSessionModel.session_date >= prev_start,
+                ExchangeSessionModel.session_date <= prev_end,
+            )
+        ).scalars()
+    }
+    trading_dates = sorted(
+        d
+        for d, row in prev_sessions.items()
+        if row.session_type.upper() in _VALID_TRADING_SESSIONS
+    )
+    if not trading_dates:
+        raise ValueError(
+            f"UNAVAILABLE: Missing final-session exchange_sessions calendar evidence for "
+            f"{norm_venue} {prev_year}-{prev_month:02d}."
+        )
+
+    final_trading_day = trading_dates[-1]
+    # Prove every day strictly after final_trading_day through prev_end is explicitly HOLIDAY.
+    cursor = final_trading_day + timedelta(days=1)
+    while cursor <= prev_end:
+        trailing = prev_sessions.get(cursor)
+        if trailing is None or trailing.session_type.upper() != "HOLIDAY":
+            raise ValueError(
+                f"UNAVAILABLE: Incomplete trailing exchange_sessions calendar coverage after "
+                f"{final_trading_day.isoformat()} on {cursor.isoformat()} in "
+                f"{prev_year}-{prev_month:02d}."
+            )
+        cursor += timedelta(days=1)
+
+    if observation_date != final_trading_day:
+        raise ValueError(
+            f"Rejected observation_date {observation_date.isoformat()}: NSE/FAOP/67135 requires "
+            f"the actual final trading session ({final_trading_day.isoformat()}) of "
+            f"{prev_year}-{prev_month:02d}."
+        )
+
     tick_size = determine_futidx_tick_for_level(underlying_close_level)
     existing = session.execute(
         select(MonthlyIndexTickDeterminationModel).where(
-            MonthlyIndexTickDeterminationModel.venue == venue.upper(),
+            MonthlyIndexTickDeterminationModel.venue == norm_venue,
             MonthlyIndexTickDeterminationModel.base_symbol == base_symbol.upper(),
             MonthlyIndexTickDeterminationModel.applicable_year == applicable_year,
             MonthlyIndexTickDeterminationModel.applicable_month == applicable_month,
         )
     ).scalar_one_or_none()
     if existing is not None:
+        if (
+            existing.observation_date != observation_date
+            or existing.underlying_close_level != underlying_close_level
+            or existing.source_reference != norm_ref
+        ):
+            raise ValueError(
+                f"Conflicting monthly tick determination already recorded for "
+                f"{base_symbol.upper()} {applicable_year}-{applicable_month:02d}"
+            )
         return existing
 
     row = MonthlyIndexTickDeterminationModel(
-        venue=venue.upper(),
+        venue=norm_venue,
         base_symbol=base_symbol.upper(),
         applicable_year=applicable_year,
         applicable_month=applicable_month,
         observation_date=observation_date,
         underlying_close_level=underlying_close_level,
         determined_tick_size=tick_size,
-        source_circular_ref=source_circular_ref,
-        observation_source=observation_source,
+        source_circular_ref=norm_circular,
+        observation_source=norm_source,
+        source_reference=norm_ref,
         verification_status=verification_status.value,
         notes=notes,
     )

@@ -395,7 +395,21 @@ export function ContractCoveragePanel() {
                       <td className="py-2 pr-3 font-mono text-slate-300">{fut.expiry_date}</td>
                       <td className="py-2 pr-3 text-slate-300">{fut.expiry_cycle}</td>
                       <td className="py-2 pr-3 font-mono text-slate-200">{fut.lot_size}</td>
-                      <td className="py-2 pr-3 font-mono text-slate-200">{fut.tick_size}</td>
+                      <td className="py-2 pr-3 font-mono text-slate-200">
+                        {fut.tick_size}{" "}
+                        <span
+                          className={`ml-1 rounded px-1 py-0.5 text-[10px] ${
+                            fut.tick_size_alignment_status === "MISMATCH"
+                              ? "bg-rose-950 text-rose-300"
+                              : fut.tick_size_alignment_status === "MATCHED_VERIFIED"
+                                ? "bg-emerald-950 text-emerald-300"
+                                : "bg-amber-950 text-amber-300"
+                          }`}
+                          title={fut.tick_size_alignment_notes}
+                        >
+                          {fut.tick_size_alignment_status}
+                        </span>
+                      </td>
                       <td className="py-2 pr-3">
                         {fut.verification_status}
                         {fut.is_synthetic ? " (SYNTHETIC)" : ""}
