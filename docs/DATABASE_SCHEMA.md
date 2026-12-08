@@ -1,6 +1,6 @@
 # AstraQuant — Database & Storage Schema
 
-**Status:** Implemented through Sprint 3A Final Migration Correction (`20261208_0009`; Sprint 0, Sprint 1 & Sprint 2 Approved; Sprint 3A Awaiting Final Acceptance; Sprint 3B+ Target Schema)  
+**Status:** Implemented through Sprint 3A Final Provenance Migration (`20261208_0010`; Sprint 0, Sprint 1 & Sprint 2 Approved; Sprint 3A Awaiting Final Acceptance; Sprint 3B+ Target Schema)  
 **Storage Engines:** PostgreSQL + TimescaleDB (Relational, Metadata, Capability Profiles, Aggregated Series, Virtual Ledger) & Apache Parquet + DuckDB (High-Density Ticks, L2 Depth Snapshots, L3 Order Events, Sub-Minute Option Chains)  
 **Migrations:** Alembic (for all PostgreSQL/TimescaleDB DDL)
 
@@ -120,6 +120,7 @@ CREATE TABLE monthly_index_tick_determinations (
             LENGTH(TRIM(source_reference)) > 0
             AND UPPER(TRIM(source_reference)) NOT IN ('UNKNOWN', 'N/A', 'NONE')
             AND LENGTH(TRIM(observation_source)) > 0
+            AND UPPER(TRIM(observation_source)) NOT IN ('UNKNOWN', 'N/A', 'NONE')
         )
     ),
     UNIQUE (venue, base_symbol, applicable_year, applicable_month)

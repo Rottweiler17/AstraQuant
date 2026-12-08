@@ -259,7 +259,8 @@ class MonthlyIndexTickDeterminationModel(Base):
             "verification_status != 'VERIFIED' OR ("
             "LENGTH(TRIM(source_reference)) > 0 "
             "AND UPPER(TRIM(source_reference)) NOT IN ('UNKNOWN', 'N/A', 'NONE') "
-            "AND LENGTH(TRIM(observation_source)) > 0)",
+            "AND LENGTH(TRIM(observation_source)) > 0 "
+            "AND UPPER(TRIM(observation_source)) NOT IN ('UNKNOWN', 'N/A', 'NONE'))",
             name="ck_monthly_tick_verified_requires_ref",
         ),
         UniqueConstraint(

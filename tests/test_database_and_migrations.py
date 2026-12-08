@@ -212,3 +212,130 @@ def test_migration_0009_monthly_tick_default_backfill_constraint_and_downgrade(
 
     # Re-upgrade cleanly back to head
     command.upgrade(alembic_cfg, "head")
+
+
+def test_migration_0010_sentinel_backfill_and_provenance_check_constraints(
+    tmp_path: Path,
+) -> None:
+    """Verify forward-only migration 0010 backfills sentinel observation_source & enforces CHECK."""
+    db_file = tmp_path / "alembic_tick_0010.db"
+    db_url = f"sqlite:///{db_file}"
+    repo_root = Path(__file__).resolve().parent.parent
+
+    alembic_cfg = Config(str(repo_root / "alembic.ini"))
+    alembic_cfg.set_main_option("script_location", str(repo_root / "backend/app/db/migrations"))
+    alembic_cfg.set_main_option("sqlalchemy.url", db_url)
+
+    # At 20261208_0009, observation_source sentinel values like 'UNKNOWN'/'N/A'/'NONE' could still
+    # exist on VERIFIED rows (when source_reference was non-sentinel).
+    command.upgrade(alembic_cfg, "20261208_0009")
+    eng_0009 = create_engine(db_url)
+    with Session(eng_0009) as session:
+        session.execute(
+            text(
+                "INSERT INTO monthly_index_tick_determinations "
+                "(venue, base_symbol, applicable_year, applicable_month, observation_date, "
+                "underlying_close_level, determined_tick_size, source_circular_ref, "
+                "observation_source, source_reference, verification_status) VALUES "
+                "('NSE', 'NIFTY', 2025, 10, '2025-09-30', 24000, 0.10, 'NSE/FAOP/67135', "
+                "'UNKNOWN', 'NSE_REF_1', 'VERIFIED'), "
+                "('NSE', 'NIFTY', 2025, 11, '2025-10-31', 24200, 0.10, 'NSE/FAOP/67135', "
+                "'n/a', 'NSE_REF_2', 'VERIFIED'), "
+                "('NSE', 'NIFTY', 2025, 12, '2025-11-28', 24500, 0.10, 'NSE/FAOP/67135', "
+                "'NONE', 'NSE_REF_3', 'VERIFIED'), "
+                "('NSE', 'BANKNIFTY', 2025, 11, '2025-10-31', 51200, 0.20, 'NSE/FAOP/67135', "
+                "'NSE_INDEX_CLOSE', 'NSE_BN_REF', 'VERIFIED'), "
+                "('NSE', 'BANKNIFTY', 2025, 12, '2025-11-28', 51500, 0.20, 'NSE/FAOP/67135', "
+                "'NSE_INDEX_CLOSE', 'NSE_BN_UNVER', 'UNVERIFIED')"
+            )
+        )
+        session.commit()
+    eng_0009.dispose()
+
+    # Apply forward-only 20261208_0010
+    command.upgrade(alembic_cfg, "head")
+    eng_head = create_engine(db_url)
+    with Session(eng_head) as session:
+        rows = {
+            (r[0], r[1], r[2]): r[3]
+            for r in session.execute(
+                text(
+                    "SELECT base_symbol, applicable_year, applicable_month, verification_status "
+                    "FROM monthly_index_tick_determinations"
+                )
+            ).all()
+        }
+        # Sentinel observation_source rows downgraded to UNVERIFIED
+        assert rows[("NIFTY", 2025, 10)] == "UNVERIFIED"
+        assert rows[("NIFTY", 2025, 11)] == "UNVERIFIED"
+        assert rows[("NIFTY", 2025, 12)] == "UNVERIFIED"
+        # Valid VERIFIED row preserved; valid UNVERIFIED row never promoted
+        assert rows[("BANKNIFTY", 2025, 11)] == "VERIFIED"
+        assert rows[("BANKNIFTY", 2025, 12)] == "UNVERIFIED"
+
+        # Test all DB-level CHECK constraint cases:
+        bad_cases = [
+            ("UNKNOWN", "NSE_REF_VALID", "2026-01", "2025-12-31"),
+            ("N/A", "NSE_REF_VALID", "2026-02", "2026-01-30"),
+            ("NSE_INDEX_CLOSE", "NONE", "2026-03", "2026-02-27"),
+            ("NSE_INDEX_CLOSE", "   ", "2026-04", "2026-03-31"),
+        ]
+        for obs_src, src_ref, ym, obs_dt in bad_cases:
+            yr, mo = (int(x) for x in ym.split("-"))
+            with pytest.raises(IntegrityError):
+                session.execute(
+                    text(
+                        "INSERT INTO monthly_index_tick_determinations "
+                        "(venue, base_symbol, applicable_year, applicable_month, observation_date, "
+                        "underlying_close_level, determined_tick_size, source_circular_ref, "
+                        "observation_source, source_reference, verification_status) "
+                        "VALUES ('NSE', 'NIFTY', :yr, :mo, :dt, 25000, 0.10, "
+                        "'NSE/FAOP/67135', :obs, :ref, 'VERIFIED')"
+                    ),
+                    {"yr": yr, "mo": mo, "dt": obs_dt, "obs": obs_src, "ref": src_ref},
+                )
+                session.commit()
+            session.rollback()
+
+        # Valid VERIFIED record accepted cleanly
+        session.execute(
+            text(
+                "INSERT INTO monthly_index_tick_determinations "
+                "(venue, base_symbol, applicable_year, applicable_month, observation_date, "
+                "underlying_close_level, determined_tick_size, source_circular_ref, "
+                "observation_source, source_reference, verification_status) "
+                "VALUES ('NSE', 'NIFTY', 2026, 5, '2026-04-30', 25100, 0.10, "
+                "'NSE/FAOP/67135', 'NSE_INDEX_CLOSE', 'NSE_CM_CLS_20260430', 'VERIFIED')"
+            )
+        )
+        # UNVERIFIED record accepted even when sources are unavailable/sentinel
+        session.execute(
+            text(
+                "INSERT INTO monthly_index_tick_determinations "
+                "(venue, base_symbol, applicable_year, applicable_month, observation_date, "
+                "underlying_close_level, determined_tick_size, source_circular_ref, "
+                "observation_source, source_reference, verification_status) "
+                "VALUES ('NSE', 'NIFTY', 2026, 6, '2026-05-29', 25200, 0.10, "
+                "'NSE/FAOP/67135', 'UNKNOWN', 'N/A', 'UNVERIFIED')"
+            )
+        )
+        session.commit()
+    eng_head.dispose()
+
+    # Safe downgrade restores 20261208_0009 without deleting or promoting rows
+    command.downgrade(alembic_cfg, "20261208_0009")
+    eng_down = create_engine(db_url)
+    with Session(eng_down) as session:
+        cnt = session.execute(
+            text("SELECT COUNT(*) FROM monthly_index_tick_determinations")
+        ).scalar_one()
+        assert cnt == 7
+        downgraded_ver = session.execute(
+            text(
+                "SELECT verification_status FROM monthly_index_tick_determinations "
+                "WHERE base_symbol = 'NIFTY' AND applicable_year = 2025 AND applicable_month = 10"
+            )
+        ).scalar_one()
+        assert downgraded_ver == "UNVERIFIED"
+    eng_down.dispose()
+    command.upgrade(alembic_cfg, "head")

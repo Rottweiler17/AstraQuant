@@ -173,6 +173,7 @@ try {
         "backend/app/db/migrations/versions/20261208_0007_sprint3a_review_corrections.py",
         "backend/app/db/migrations/versions/20261208_0008_sprint3a_tick_source_reference.py",
         "backend/app/db/migrations/versions/20261208_0009_sprint3a_tick_verification_default.py",
+        "backend/app/db/migrations/versions/20261208_0010_sprint3a_tick_obs_source_guard.py",
         "frontend/package.json",
         "frontend/src/components/ContractCoveragePanel.tsx",
         "docs/MASTER_ARCHITECTURE.md",

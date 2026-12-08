@@ -6,33 +6,33 @@ This document maintains a structured, copy-paste-ready engineering status report
 
 ---
 
-## Latest Report — Sprint 3A: Final Migration & Review Corrections Implemented & Verified
+## Latest Report — Sprint 3A: Final DB Provenance Consistency Fix (`20261208_0010`) Verified
 
 ```markdown
-# AstraQuant — Sprint 3A Final Correction & Migration Report
-Date: 2026-12-08 | Phase: Sprint 3A (Migration 0009 & Final Corrections Completed) | Status: STOPPED FOR PRINCIPAL ARCHITECT SIGN-OFF BEFORE SPRINT 3B
+# AstraQuant — Sprint 3A Final Provenance Migration Report
+Date: 2026-12-08 | Phase: Sprint 3A (Migration 0010 & Full Provenance Enforcement Completed) | Status: STOPPED FOR PRINCIPAL ARCHITECT SIGN-OFF BEFORE SPRINT 3B
 
 ## 1. Corrections Implemented (Strictly Within Sprint 3A)
-1. **Forward-Only Migration `20261208_0009` (`monthly_index_tick_determinations` Server Default & Reference Gate):**
-   - Created forward-only Alembic migration `20261208_0009_sprint3a_tick_verification_default.py` revising `20261208_0008` without altering prior applied migrations.
-   - Downgrades any existing `monthly_index_tick_determinations` rows with blank/`UNKNOWN`/`N/A`/`NONE` `source_reference` or empty `observation_source` to `UNVERIFIED`, alters column `server_default` to `'UNVERIFIED'` matching `MonthlyIndexTickDeterminationModel`, preserves valid `VERIFIED` and `UNVERIFIED` rows without auto-promotion, and adds DB CHECK constraints `ck_monthly_tick_verif_status` and `ck_monthly_tick_verified_requires_ref`.
-   - Added migration test `test_migration_0009_monthly_tick_default_backfill_constraint_and_downgrade` in `tests/test_database_and_migrations.py` verifying default `UNVERIFIED`, blank-ref downgrade, DB check constraint rejection, non-promotion, and safe non-destructive downgrade/re-upgrade.
-2. **Final-Session Calendar Validation & Snapshot vs. Monthly Tick Cross-Check:**
-   - `record_monthly_tick_determination()` validates preceding-month final verified trading session (`exchange_sessions`) with traceable `source_reference` & `observation_source`, defaulting `UNVERIFIED`.
-   - `discover_contracts()` compares snapshot `tick_size` vs applicable monthly determination (`MATCHED_VERIFIED`, `MISMATCH`, `UNVERIFIED`, `MONTHLY_UNAVAILABLE`) without overwriting either value.
+1. **Forward-Only Migration `20261208_0010` (`observation_source` & `source_reference` Guard):**
+   - Created forward-only Alembic migration `20261208_0010_sprint3a_tick_obs_source_guard.py` revising `20261208_0009` without altering applied migrations `0006`–`0009`.
+   - Downgrades any existing `VERIFIED` rows with blank/`NULL`/`UNKNOWN`/`N/A`/`NONE` in either `observation_source` or `source_reference` to `UNVERIFIED` without auto-promoting any record.
+   - Replaces `ck_monthly_tick_verified_requires_ref` in both the migration and `MonthlyIndexTickDeterminationModel` so `VERIFIED` records strictly require non-empty trimmed values and reject sentinel `'UNKNOWN'`, `'N/A'`, `'NONE'` in BOTH `observation_source` and `source_reference`, with safe non-destructive downgrade back to `20261208_0009`.
+   - Added `test_migration_0010_sentinel_backfill_and_provenance_check_constraints` in `tests/test_database_and_migrations.py` covering sentinel backfills, DB constraint rejections on `observation_source` & `source_reference`, valid `VERIFIED` acceptance, sentinel-allowed `UNVERIFIED` acceptance, and safe downgrade/re-upgrade.
+2. **Prior Sprint 3A Controls Preserved:**
+   - Staggered `NSE/FAOP/70616` lot transitions, fail-closed `exchange_sessions` holiday checks, `UNVERIFIED` strike provenance post-`55756`, final-session monthly `FUTIDX` tick validation, snapshot-vs-monthly alignment checks, and honest `NEATFO` parser status.
 
 ## 2. Verification & Observed Outputs (Post Final Edits)
 - **Backend Automated Suite (`PYTHONDONTWRITEBYTECODE=1`):**
-  - `uv run pytest -q` -> `63 passed, 1 warning in 42.99s` (`StarletteDeprecationWarning` on httpx client; 0 failures, 0 skipped).
+  - `uv run pytest -q` -> `64 passed, 1 warning in 17.65s` (`StarletteDeprecationWarning` on httpx client; 0 failures, 0 skipped).
   - `uv run ruff check .` -> `All checks passed!`
-  - `uv run mypy backend` -> `Success: no issues found in 52 source files`
+  - `uv run mypy backend` -> `Success: no issues found in 53 source files`
 - **Frontend Automated Suite:**
-  - `npm run typecheck` (`tsc --noEmit`) -> Exit `0`; `npm run lint` (`eslint .`) -> Exit `0`; `npm test` (`vitest run`) -> `Test Files 1 passed (1)`, `Tests 7 passed (7)` (`707ms`); `npm run build` (`next build`) -> Exit `0`, `8/8` static routes including `/contracts`.
+  - `npm run typecheck` (`tsc --noEmit`) -> Exit `0`; `npm run lint` (`eslint .`) -> Exit `0`; `npm test` (`vitest run`) -> `Test Files 1 passed (1)`, `Tests 7 passed (7)` (`492ms`); `npm run build` (`next build`) -> Exit `0`, `8/8` static routes compiled (`/`, `/_not-found`, `/capabilities`, `/contracts`, `/data-health`, `/instruments`).
 - **Live PostgreSQL / TimescaleDB Verification (`5433 -> 5432`):**
-  - `uv run alembic upgrade head` -> `Running upgrade 20261208_0008 -> 20261208_0009`; `uv run alembic current` -> `20261208_0009 (head)`.
+  - `uv run alembic upgrade head` -> `Running upgrade 20261208_0009 -> 20261208_0010`; `uv run alembic current` -> `20261208_0010 (head)`.
 
 ## 3. Requested Next Step
-Review the updated Sprint 3A implementation, migration `20261208_0009`, tests, updated documentation, and `D:\Trading\AstraQuant_Sprint3A.zip`, issue Sprint 3A sign-off, and authorize **Sprint 3B**.
+Review the updated Sprint 3A implementation, migration `20261208_0010`, tests, updated documentation, and `D:\Trading\AstraQuant_Sprint3A.zip`, issue Sprint 3A sign-off, and authorize **Sprint 3B**.
 ```
 
 ---
