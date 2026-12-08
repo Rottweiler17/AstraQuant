@@ -12,7 +12,11 @@ from backend.app.ingestion.fixtures import (
 )
 from backend.app.ingestion.pipeline import (
     BatchIngestResult,
+    BatchReconciliationReport,
     IngestionPipeline,
+    OrphanedParquetFile,
+    detect_orphaned_parquet_batches,
+    reconcile_orphaned_parquet_batches,
     record_stream_resynchronization,
     seed_synthetic_workspace,
 )
@@ -32,10 +36,12 @@ from backend.app.ingestion.qa import (
 
 __all__ = [
     "BatchIngestResult",
+    "BatchReconciliationReport",
     "DataQualityReport",
     "IngestionPipeline",
     "LocalFileMarketDataAdapter",
     "MarketDataPort",
+    "OrphanedParquetFile",
     "QualityIssueSpec",
     "SyntheticMarketDataAdapter",
     "build_synthetic_instruments",
@@ -46,6 +52,8 @@ __all__ = [
     "build_synthetic_ohlcv_fixture",
     "compute_sha256_bytes",
     "compute_sha256_file",
+    "detect_orphaned_parquet_batches",
+    "reconcile_orphaned_parquet_batches",
     "record_stream_resynchronization",
     "run_bbo_qa",
     "run_l2_qa",

@@ -257,7 +257,7 @@ def query_option_chain(
         sources_map = {
             str(s.source_id): s for s in db.execute(select(DataSourceModel)).scalars().all()
         }
-        duck = DuckDBQueryEngine(ParquetArchiveStore(settings.parquet_root_dir))
+        duck = DuckDBQueryEngine(ParquetArchiveStore(settings.parquet_root_dir), session=db)
         pq_rows = duck.query_option_chain_subminute(
             cadence_sec=cadence_sec,
             source_id=source_id,
@@ -382,7 +382,7 @@ def preview_parquet_dataset(
     gap_streams = _open_sequence_gap_streams(db, source_id)
     profile = _build_domain_profile(prof_row, gap_streams)
 
-    duck = DuckDBQueryEngine(ParquetArchiveStore(settings.parquet_root_dir))
+    duck = DuckDBQueryEngine(ParquetArchiveStore(settings.parquet_root_dir), session=db)
     rows = duck.query_dataset_preview(
         dataset_type=dataset_type,
         profile=profile,

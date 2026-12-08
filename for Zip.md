@@ -168,6 +168,7 @@ try {
         "backend/app/db/migrations/versions/20261207_0002_sprint2_market_data_tables.py",
         "backend/app/db/migrations/versions/20261208_0003_sprint2_qa_and_batch_integrity.py",
         "backend/app/db/migrations/versions/20261208_0004_sprint2_stream_and_optchain_caps.py",
+        "backend/app/db/migrations/versions/20261208_0005_sprint2_batch_publication_state.py",
         "frontend/package.json",
         "docs/MASTER_ARCHITECTURE.md",
         "docs/SPRINT2_ACCEPTANCE_REPORT.md"

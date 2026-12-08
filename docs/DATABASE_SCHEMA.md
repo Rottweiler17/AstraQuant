@@ -147,6 +147,7 @@ CREATE TABLE ingestion_batches (
     data_end_utc        TIMESTAMPTZ NOT NULL,
     row_count           BIGINT NOT NULL,
     checksum_sha256     TEXT NOT NULL,
+    publication_status  TEXT NOT NULL DEFAULT 'COMMITTED' CHECK (publication_status IN ('STAGED', 'COMMITTED', 'ROLLED_BACK', 'ORPHANED')),
     file_manifest       JSONB NOT NULL DEFAULT '[]'::JSONB,
     quality_summary     JSONB NOT NULL DEFAULT '{}'::JSONB,
     ingested_at_utc     TIMESTAMPTZ NOT NULL DEFAULT NOW()

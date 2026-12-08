@@ -63,6 +63,47 @@ describe("Sprint 2 Research Terminal Panels", () => {
     expect(screen.getByText(/TimescaleDB: v2\.20\.3/)).toBeInTheDocument();
   });
 
+  it("renders DataHealthPanel orphaned Parquet alert when uncommitted files exist", async () => {
+    vi.spyOn(api, "fetchDataHealth").mockResolvedValue({
+      status: "degraded",
+      database: {
+        status: "ok",
+        dialect: "postgresql",
+        timescaledb_installed: true,
+        timescaledb_version: "2.20.3",
+      },
+      total_batches: 0,
+      total_quality_events: 0,
+      contains_synthetic_data: false,
+      orphaned_batch_count: 1,
+      incomplete_batch_count: 0,
+      missing_committed_file_count: 0,
+      orphaned_files: [
+        {
+          relative_path: "l3_orderbook_events/venue=NSE/part-orphan.parquet",
+          dataset_type: "l3_orderbook_events",
+          batch_id_hint: "00000000-0000-0000-0000-000000000099",
+          status: "UNCOMMITTED_ORPHAN",
+          sha256: "deadbeef",
+          size_bytes: 512,
+        },
+      ],
+      batches: [],
+      quality_events: [],
+      parquet_datasets: [],
+      ts_utc: "2026-12-08T04:00:00Z",
+    });
+
+    render(<DataHealthPanel />);
+    await waitFor(() => {
+      expect(
+        screen.getByText(/UNCOMMITTED \/ ORPHANED PARQUET ARTIFACTS DETECTED/)
+      ).toBeInTheDocument();
+    });
+    expect(screen.getByText(/UNCOMMITTED_ORPHAN/)).toBeInTheDocument();
+    expect(screen.getByText(/part-orphan\.parquet/)).toBeInTheDocument();
+  });
+
   it("fails visibly without fake fallback data when Data Health API errors", async () => {
     vi.spyOn(api, "fetchDataHealth").mockRejectedValue(new Error("Connection refused"));
 

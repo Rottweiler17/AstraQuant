@@ -501,7 +501,7 @@ def test_parquet_multiday_manifest_idempotent_retry_and_conflict_rejection(
         effective_from=date(2026, 1, 1),
         entitlement_status=EntitlementVerificationStatus.VERIFIED,
     )
-    duck = DuckDBQueryEngine(store)
+    duck = DuckDBQueryEngine(store, published_batches=[res1])
     rows = duck.query_dataset_preview(
         dataset_type=DatasetType.TICK_TRADES,
         profile=profile,

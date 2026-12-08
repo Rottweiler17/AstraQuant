@@ -7,12 +7,18 @@ from contextlib import asynccontextmanager
 from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
+from sqlalchemy import inspect
+from sqlalchemy.exc import SQLAlchemyError
+from sqlalchemy.orm import Session
 
 from backend.app.api.v1.router import api_v1_router
 from backend.app.core.config import Settings, get_settings
 from backend.app.core.exceptions import CapabilityError, VirtualExecutionProhibitedError
 from backend.app.core.logging import configure_logging
+from backend.app.db.session import get_engine
 from backend.app.domain.virtual import assert_virtual_only
+from backend.app.ingestion.pipeline import reconcile_orphaned_parquet_batches
+from backend.app.storage.parquet_store import ParquetArchiveStore
 
 logger = logging.getLogger(__name__)
 
@@ -22,6 +28,28 @@ async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
     """Startup and shutdown hooks enforcing virtual-only mode and structured logging."""
     settings = get_settings()
     assert_virtual_only(settings.execution_mode)
+    try:
+        engine = get_engine()
+        if inspect(engine).has_table("ingestion_batches"):
+            store = ParquetArchiveStore(settings.parquet_root_dir)
+            with Session(engine) as session:
+                report = reconcile_orphaned_parquet_batches(
+                    session=session, parquet_store=store, quarantine_orphans=True
+                )
+                if report.quarantined_count > 0 or report.cleaned_staging_count > 0:
+                    logger.warning(
+                        "Reconciled uncommitted Parquet artifacts on startup",
+                        extra={
+                            "quarantined_orphans": report.quarantined_count,
+                            "cleaned_staging": report.cleaned_staging_count,
+                            "committed_files": report.committed_file_count,
+                        },
+                    )
+    except SQLAlchemyError as exc:
+        logger.warning(
+            "Startup Parquet reconciliation skipped: database unavailable or unmigrated",
+            extra={"error": str(exc)},
+        )
     logger.info(
         "AstraQuant API started",
         extra={

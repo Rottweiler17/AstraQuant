@@ -1,12 +1,20 @@
 """Embedded DuckDB analytical query layer over partitioned Parquet archives."""
 
+from collections.abc import Sequence
 from typing import Any
 from uuid import UUID
 
 import duckdb
+from sqlalchemy import select
+from sqlalchemy.orm import Session
 
+from backend.app.db.models import IngestionBatchModel
 from backend.app.domain.capabilities import DataCapabilityProfile, FeatureCapability
-from backend.app.storage.parquet_store import DatasetType, ParquetArchiveStore
+from backend.app.storage.parquet_store import (
+    DatasetType,
+    ParquetArchiveStore,
+    ParquetBatchWriteResult,
+)
 
 
 def _validate_dataset_capability(
@@ -29,24 +37,58 @@ def _validate_dataset_capability(
 
 
 class DuckDBQueryEngine:
-    """Parameterized analytical query engine backed by embedded DuckDB over Parquet."""
+    """Parameterized analytical query engine backed exclusively by committed Parquet manifests."""
 
-    def __init__(self, store: ParquetArchiveStore) -> None:
+    def __init__(
+        self,
+        store: ParquetArchiveStore,
+        session: Session | None = None,
+        *,
+        published_batches: Sequence[ParquetBatchWriteResult] | None = None,
+    ) -> None:
         self._store = store
+        self._session = session
+        self._published_batches = list(published_batches) if published_batches is not None else None
 
-    def _glob_for(self, dataset_type: DatasetType) -> str | None:
-        if not self._store.has_parquet_files(dataset_type):
-            return None
-        base = self._store.resolve_safe_path(dataset_type.value)
-        return (base / "**" / "*.parquet").as_posix()
+    def _committed_files_for(self, dataset_type: DatasetType) -> list[str]:
+        """Resolve committed-only Parquet file paths; never falls back to directory globs."""
+        prefix = f"{dataset_type.value}/"
+        files: list[str] = []
+        if self._session is not None:
+            rows = self._session.execute(
+                select(IngestionBatchModel.storage_uri, IngestionBatchModel.file_manifest).where(
+                    IngestionBatchModel.storage_backend == "PARQUET",
+                    IngestionBatchModel.publication_status == "COMMITTED",
+                )
+            ).all()
+            for storage_uri, manifest in rows:
+                uri_matches = str(storage_uri).startswith(f"manifest://{prefix}")
+                if not isinstance(manifest, list):
+                    continue
+                for entry in manifest:
+                    if not isinstance(entry, dict):
+                        continue
+                    rel = str(entry.get("relative_path", ""))
+                    if rel.startswith(prefix) or (uri_matches and rel):
+                        path = self._store.resolve_safe_path(rel)
+                        if path.exists() and path.is_file():
+                            files.append(path.as_posix())
+        elif self._published_batches is not None:
+            for batch in self._published_batches:
+                if batch.dataset_type == dataset_type:
+                    for part in batch.files:
+                        path = self._store.resolve_safe_path(part.relative_path)
+                        if path.exists() and path.is_file():
+                            files.append(path.as_posix())
+        return sorted(set(files))
 
     def summarize_all_datasets(self) -> list[dict[str, Any]]:
-        """Return aggregate row counts and timestamp bounds per Parquet dataset type."""
+        """Return aggregate row counts and timestamp bounds per committed Parquet dataset type."""
         summaries: list[dict[str, Any]] = []
         with duckdb.connect(database=":memory:") as conn:
             for dataset_type in DatasetType:
-                glob_path = self._glob_for(dataset_type)
-                if glob_path is None:
+                committed_files = self._committed_files_for(dataset_type)
+                if not committed_files:
                     summaries.append(
                         {
                             "dataset_type": dataset_type.value,
@@ -57,17 +99,15 @@ class DuckDBQueryEngine:
                         }
                     )
                     continue
-                base = self._store.resolve_safe_path(dataset_type.value)
-                file_count = sum(1 for _ in base.rglob("*.parquet"))
                 row = conn.execute(
                     "SELECT COUNT(*), MIN(ts_exchange_ns), MAX(ts_exchange_ns) "
                     "FROM read_parquet($1, hive_partitioning=true)",
-                    [glob_path],
+                    [committed_files],
                 ).fetchone()
                 summaries.append(
                     {
                         "dataset_type": dataset_type.value,
-                        "file_count": file_count,
+                        "file_count": len(committed_files),
                         "row_count": int(row[0]) if row is not None else 0,
                         "min_ts_exchange_ns": int(row[1]) if row and row[1] is not None else None,
                         "max_ts_exchange_ns": int(row[2]) if row and row[2] is not None else None,
@@ -85,15 +125,15 @@ class DuckDBQueryEngine:
         cadence_sec: int | None = None,
         limit: int = 50,
     ) -> list[dict[str, Any]]:
-        """Query a bounded preview of a Parquet dataset after capability validation."""
+        """Query a bounded preview of committed Parquet files after capability validation."""
         _validate_dataset_capability(profile, dataset_type, cadence_sec=cadence_sec)
         bounded_limit = max(1, min(limit, 500))
-        glob_path = self._glob_for(dataset_type)
-        if glob_path is None:
+        committed_files = self._committed_files_for(dataset_type)
+        if not committed_files:
             return []
 
         clauses: list[str] = []
-        params: list[Any] = [glob_path]
+        params: list[Any] = [committed_files]
         idx = 2
         if source_id is not None:
             clauses.append(f"source_id = ${idx}")
@@ -144,10 +184,10 @@ class DuckDBQueryEngine:
         profile: DataCapabilityProfile,
         source_id: UUID,
     ) -> dict[str, int]:
-        """Count BUY, SELL, UNKNOWN, observed, and inferred trades via DuckDB."""
+        """Count BUY, SELL, UNKNOWN, observed, and inferred trades over committed Parquet."""
         _validate_dataset_capability(profile, DatasetType.TICK_TRADES)
-        glob_path = self._glob_for(DatasetType.TICK_TRADES)
-        if glob_path is None:
+        committed_files = self._committed_files_for(DatasetType.TICK_TRADES)
+        if not committed_files:
             return {
                 "total": 0,
                 "buy": 0,
@@ -168,7 +208,7 @@ class DuckDBQueryEngine:
             "FROM read_parquet($1, hive_partitioning=true) WHERE source_id = $2"
         )
         with duckdb.connect(database=":memory:") as conn:
-            row = conn.execute(sql, [glob_path, str(source_id)]).fetchone()
+            row = conn.execute(sql, [committed_files, str(source_id)]).fetchone()
             if row is None:
                 return {"total": 0, "buy": 0, "sell": 0, "unknown": 0, "observed": 0, "inferred": 0}
             return {
@@ -189,14 +229,14 @@ class DuckDBQueryEngine:
         profile: DataCapabilityProfile | None = None,
         limit: int = 200,
     ) -> list[dict[str, Any]]:
-        """Query sub-minute (< 60s) option chain snapshots from Parquet via DuckDB."""
+        """Query committed sub-minute (< 60s) option chain snapshots from Parquet via DuckDB."""
         if profile is not None:
             profile.require_option_chain(cadence_sec=cadence_sec)
-        glob_path = self._glob_for(DatasetType.OPTION_CHAIN_SUBMINUTE)
-        if glob_path is None:
+        committed_files = self._committed_files_for(DatasetType.OPTION_CHAIN_SUBMINUTE)
+        if not committed_files:
             return []
         clauses: list[str] = []
-        params: list[Any] = [glob_path]
+        params: list[Any] = [committed_files]
         idx = 2
         if canonical_symbol is not None:
             clauses.append(f"canonical_symbol = ${idx}")

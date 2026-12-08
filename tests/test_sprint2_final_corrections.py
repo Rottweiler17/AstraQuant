@@ -17,9 +17,11 @@ from backend.app.core.exceptions import CapabilityError, ImmutableBatchConflictE
 from backend.app.db.models import (
     DataCapabilityProfileModel,
     DataQualityEventModel,
+    IngestionBatchModel,
     InstrumentModel,
     ProviderEntitlementModel,
 )
+from backend.app.db.session import get_engine, get_session_factory
 from backend.app.domain import (
     AggressorClassification,
     AggressorInferenceMethod,
@@ -41,6 +43,7 @@ from backend.app.ingestion import (
     build_synthetic_instruments,
     build_synthetic_l3_fixture,
     build_synthetic_ohlcv_fixture,
+    reconcile_orphaned_parquet_batches,
     record_stream_resynchronization,
     run_bbo_qa,
     run_l3_qa,
@@ -60,6 +63,8 @@ def _setup_migrated_db(
     monkeypatch.setenv("ASTRAQUANT_DATABASE_URL", db_url)
     monkeypatch.setenv("ASTRAQUANT_PARQUET_ROOT_DIR", str(parquet_dir))
     get_settings.cache_clear()
+    get_session_factory.cache_clear()
+    get_engine.cache_clear()
 
     repo_root = Path(__file__).resolve().parent.parent
     alembic_cfg = Config(str(repo_root / "alembic.ini"))
@@ -505,10 +510,29 @@ def test_option_chain_parquet_preview_enforces_cadence_verification_and_display(
         greeks_inferred=False,
         calculation_version="RAW_SNAPSHOT_ONLY",
     )
-    # Historical 5s records exist on disk alongside seeded 10s records
-    store.write_option_chain_subminute(
-        records=[row_5s], venue="NSE", base_symbol="NIFTY", batch_id=uuid4()
+    # Historical 5s records committed cleanly under an earlier permissive profile
+    hist_profile = DataCapabilityProfile(
+        profile_id=ohlcv_fx.capability_profile.profile_id,
+        source_id=src_id,
+        venue="NSE",
+        segment="NFO",
+        capability_tier=CapabilityTier.OHLCV,
+        option_chain_available=True,
+        supported_option_chain_cadences_sec=(5, 10, 60),
+        effective_from=date(2026, 1, 1),
+        entitlement_status=EntitlementVerificationStatus.VERIFIED,
     )
+    with Session(engine) as session:
+        IngestionPipeline(session=session, parquet_store=store).ingest_adapter(
+            adapter=SyntheticMarketDataAdapter(
+                provider_name=ohlcv_fx.provider_name,
+                profile=hist_profile,
+                entitlement=ohlcv_fx.entitlement,
+                option_chain=[row_5s],
+            ),
+            as_of_date=date(2026, 12, 7),
+            batch_seed="hist_5s",
+        )
 
     client = TestClient(create_app())
 
@@ -797,7 +821,7 @@ def test_l3_and_sequenced_trades_preserve_exchange_sequence_over_timestamps(
         effective_from=date(2026, 1, 1),
         entitlement_status=EntitlementVerificationStatus.VERIFIED,
     )
-    duck = DuckDBQueryEngine(store)
+    duck = DuckDBQueryEngine(store, published_batches=[l3_write])
     preview_l3 = duck.query_dataset_preview(
         dataset_type=DatasetType.L3_ORDERBOOK_EVENTS,
         profile=l3_profile,
@@ -863,7 +887,7 @@ def test_l3_and_sequenced_trades_preserve_exchange_sequence_over_timestamps(
     )
     pq_tr = pl.read_parquet(store.resolve_safe_path(tr_write.files[0].relative_path))
     assert pq_tr["exchange_seq_id"].to_list() == [101, 102, 103]
-    preview_tr = duck.query_dataset_preview(
+    preview_tr = DuckDBQueryEngine(store, published_batches=[tr_write]).query_dataset_preview(
         dataset_type=DatasetType.TICK_TRADES,
         profile=l3_profile,
         source_id=src_id,
@@ -981,35 +1005,34 @@ def test_multidate_parquet_conflict_in_later_partition_leaves_zero_partial_files
             raise OSError("Simulated I/O error on second partition promote")
         return orig_replace(self_path, target)
 
-    monkeypatch.setattr(Path, "replace", _fail_second_replace)
-    with pytest.raises(OSError, match="Simulated I/O error"):
-        store.write_bbo_quotes(
-            records=[
-                BBOQuoteRecord(
-                    ts_exchange_utc=datetime(2026, 12, 9, 4, 0, tzinfo=UTC),
-                    canonical_symbol=sym,
-                    bid_px=24300.0,
-                    bid_qty=75,
-                    ask_px=24300.5,
-                    ask_qty=75,
-                    source_id=src_id,
-                ),
-                BBOQuoteRecord(
-                    ts_exchange_utc=datetime(2026, 12, 10, 4, 0, tzinfo=UTC),
-                    canonical_symbol=sym,
-                    bid_px=24400.0,
-                    bid_qty=75,
-                    ask_px=24400.5,
-                    ask_qty=75,
-                    source_id=src_id,
-                ),
-            ],
-            venue="NSE",
-            base_symbol="NIFTY",
-            batch_id=rollback_batch,
-        )
-
-    monkeypatch.undo()
+    with monkeypatch.context() as mp:
+        mp.setattr(Path, "replace", _fail_second_replace)
+        with pytest.raises(OSError, match="Simulated I/O error"):
+            store.write_bbo_quotes(
+                records=[
+                    BBOQuoteRecord(
+                        ts_exchange_utc=datetime(2026, 12, 9, 4, 0, tzinfo=UTC),
+                        canonical_symbol=sym,
+                        bid_px=24300.0,
+                        bid_qty=75,
+                        ask_px=24300.5,
+                        ask_qty=75,
+                        source_id=src_id,
+                    ),
+                    BBOQuoteRecord(
+                        ts_exchange_utc=datetime(2026, 12, 10, 4, 0, tzinfo=UTC),
+                        canonical_symbol=sym,
+                        bid_px=24400.0,
+                        bid_qty=75,
+                        ask_px=24400.5,
+                        ask_qty=75,
+                        source_id=src_id,
+                    ),
+                ],
+                venue="NSE",
+                base_symbol="NIFTY",
+                batch_id=rollback_batch,
+            )
     # Neither 2026-12-09 nor 2026-12-10 partition files nor staging files may remain.
     assert [p for p in parquet_root.rglob("*.parquet") if str(rollback_batch) in p.name] == []
     assert list(parquet_root.rglob(".staging-*")) == []
@@ -1041,3 +1064,243 @@ def test_multidate_parquet_conflict_in_later_partition_leaves_zero_partial_files
     assert len(r1.files) == 2
     assert r1.aggregate_sha256 == r2.aggregate_sha256
     assert r1.files == r2.files
+
+
+# ---------------------------------------------------------------------------
+# 5. Committed Manifest Batch Visibility & Orphan Reconciliation
+# ---------------------------------------------------------------------------
+
+
+def test_failed_pg_commit_not_queryable_and_existing_committed_batches_preserved(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Rolled-back PostgreSQL commit never exposes Parquet data; committed data stays safe."""
+    db_url, parquet_dir = _setup_migrated_db(tmp_path, monkeypatch, "commit_gate")
+    engine = create_engine(db_url)
+    store = ParquetArchiveStore(parquet_dir)
+
+    base_l3 = build_synthetic_l3_fixture()
+    src_id = base_l3.capability_profile.source_id
+    sym = "NSE:FUTURE:NIFTY:2026-12-31"
+    t0 = datetime(2026, 12, 7, 4, 0, tzinfo=UTC)
+
+    # Multi-date committed Batch 1 (Day 1 + Day 2 -> 2 partitions)
+    batch1_events = [
+        L3OrderEventRecord(
+            ts_exchange_utc=t0,
+            sequence_number=1,
+            canonical_symbol=sym,
+            event_type="NEW",
+            side="BUY",
+            price=24100.0,
+            qty=75,
+            order_id="C1",
+            source_id=src_id,
+        ),
+        L3OrderEventRecord(
+            ts_exchange_utc=t0 + timedelta(days=1),
+            sequence_number=2,
+            canonical_symbol=sym,
+            event_type="TRADE",
+            side="BUY",
+            price=24150.0,
+            qty=75,
+            order_id="C2",
+            source_id=src_id,
+        ),
+    ]
+    adapter1 = SyntheticMarketDataAdapter(
+        provider_name=base_l3.provider_name,
+        profile=base_l3.capability_profile,
+        entitlement=base_l3.entitlement,
+        l3_events=batch1_events,
+    )
+    with Session(engine) as session:
+        pipeline = IngestionPipeline(session=session, parquet_store=store)
+        pipeline.register_source_and_entitlement(adapter=adapter1, entitlement=base_l3.entitlement)
+        first = pipeline.ingest_adapter(
+            adapter=adapter1, as_of_date=date(2026, 12, 8), batch_seed="committed_1"
+        )
+        # Identical retry: no duplicate rows, no overwrite
+        retry = pipeline.ingest_adapter(
+            adapter=adapter1, as_of_date=date(2026, 12, 8), batch_seed="committed_1"
+        )
+        assert len(first) == 1
+        assert retry[0].checksum_sha256 == first[0].checksum_sha256
+        assert len(session.execute(select(IngestionBatchModel)).scalars().all()) == 1
+
+        duck = DuckDBQueryEngine(store, session=session)
+        summary1 = {s["dataset_type"]: s for s in duck.summarize_all_datasets()}
+        assert summary1["l3_orderbook_events"]["file_count"] == 2
+        assert summary1["l3_orderbook_events"]["row_count"] == 2
+
+    # Batch 2: simulate Parquet promotion succeeding then PostgreSQL commit failing
+    batch2_events = [
+        L3OrderEventRecord(
+            ts_exchange_utc=t0 + timedelta(hours=1),
+            sequence_number=10,
+            canonical_symbol=sym,
+            event_type="NEW",
+            side="SELL",
+            price=24200.0,
+            qty=150,
+            order_id="FAIL-10",
+            source_id=src_id,
+        )
+    ]
+    adapter2 = SyntheticMarketDataAdapter(
+        provider_name=base_l3.provider_name,
+        profile=base_l3.capability_profile,
+        entitlement=base_l3.entitlement,
+        l3_events=batch2_events,
+    )
+
+    with Session(engine) as session:
+        pipeline = IngestionPipeline(session=session, parquet_store=store)
+
+        def _failing_commit() -> None:
+            raise RuntimeError("Simulated PostgreSQL commit failure")
+
+        with monkeypatch.context() as mp:
+            mp.setattr(session, "commit", _failing_commit)
+            with pytest.raises(RuntimeError, match="Simulated PostgreSQL commit failure"):
+                pipeline.ingest_adapter(
+                    adapter=adapter2, as_of_date=date(2026, 12, 8), batch_seed="failed_2"
+                )
+
+        # Rolled-back Batch 2 is NOT queryable; Batch 1 remains intact & accessible
+        duck = DuckDBQueryEngine(store, session=session)
+        rows = duck.query_dataset_preview(
+            dataset_type=DatasetType.L3_ORDERBOOK_EVENTS,
+            profile=base_l3.capability_profile,
+            source_id=src_id,
+        )
+        assert [r["order_id"] for r in rows] == ["C1", "C2"]
+
+    # Also test uncleaned promoted Parquet file whose PostgreSQL transaction rolled back
+    orphan_batch_id = uuid4()
+    store.write_l3_events(
+        records=batch2_events, venue="NSE", base_symbol="NIFTY", batch_id=orphan_batch_id
+    )
+    with Session(engine) as session:
+        session.rollback()
+        # Even while orphan file physically exists in active partition, DuckDB NEVER exposes it
+        duck = DuckDBQueryEngine(store, session=session)
+        summary = {s["dataset_type"]: s for s in duck.summarize_all_datasets()}
+        assert summary["l3_orderbook_events"]["file_count"] == 2
+        assert summary["l3_orderbook_events"]["row_count"] == 2
+
+    client = TestClient(create_app())
+    preview = client.get(
+        f"/api/v1/market-data/datasets/{src_id}/preview",
+        params={"dataset_type": "l3_orderbook_events"},
+    )
+    assert preview.status_code == 200
+    assert [r["order_id"] for r in preview.json()["rows"]] == ["C1", "C2"]
+
+    health = client.get("/api/v1/data-health").json()
+    assert health["status"] == "degraded"
+    assert health["orphaned_batch_count"] == 1
+    assert health["orphaned_files"][0]["status"] == "UNCOMMITTED_ORPHAN"
+    engine.dispose()
+
+
+def test_app_restart_reconciles_orphaned_batch_without_deleting_committed_data(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Startup reconciliation quarantines orphaned files while preserving valid committed data."""
+    db_url, parquet_dir = _setup_migrated_db(tmp_path, monkeypatch, "restart_orphan")
+    engine = create_engine(db_url)
+    store = ParquetArchiveStore(parquet_dir)
+
+    base_l3 = build_synthetic_l3_fixture()
+    src_id = base_l3.capability_profile.source_id
+    sym = "NSE:FUTURE:NIFTY:2026-12-31"
+    t0 = datetime(2026, 12, 7, 4, 0, tzinfo=UTC)
+
+    committed_ev = [
+        L3OrderEventRecord(
+            ts_exchange_utc=t0,
+            sequence_number=1,
+            canonical_symbol=sym,
+            event_type="NEW",
+            side="BUY",
+            price=24100.0,
+            qty=75,
+            order_id="KEEP-1",
+            source_id=src_id,
+        )
+    ]
+    adapter = SyntheticMarketDataAdapter(
+        provider_name=base_l3.provider_name,
+        profile=base_l3.capability_profile,
+        entitlement=base_l3.entitlement,
+        l3_events=committed_ev,
+    )
+    with Session(engine) as session:
+        pipeline = IngestionPipeline(session=session, parquet_store=store)
+        pipeline.register_source_and_entitlement(adapter=adapter, entitlement=base_l3.entitlement)
+        res = pipeline.ingest_adapter(
+            adapter=adapter, as_of_date=date(2026, 12, 8), batch_seed="keep_committed"
+        )
+        committed_rel = res[0].file_manifest[0]["relative_path"]
+        committed_bytes = store.resolve_safe_path(committed_rel).read_bytes()
+
+    # Simulate abrupt crash leaving an uncommitted promoted orphan + abandoned staging file
+    orphan_id = uuid4()
+    orphan_write = store.write_l3_events(
+        records=[
+            L3OrderEventRecord(
+                ts_exchange_utc=t0 + timedelta(minutes=5),
+                sequence_number=99,
+                canonical_symbol=sym,
+                event_type="NEW",
+                side="SELL",
+                price=24200.0,
+                qty=75,
+                order_id="ORPHAN-99",
+                source_id=src_id,
+            )
+        ],
+        venue="NSE",
+        base_symbol="NIFTY",
+        batch_id=orphan_id,
+    )
+    orphan_rel = orphan_write.files[0].relative_path
+    abandoned_staging = (
+        store.resolve_safe_path(orphan_rel).parent / f".staging-{uuid4()}.parquet"
+    )
+    abandoned_staging.write_bytes(b"incomplete-stage")
+
+    # Simulate application restart via FastAPI lifespan startup hook
+    with TestClient(create_app()) as client:
+        # Orphaned file was moved out of active partitions into _quarantine/ & staging cleaned
+        assert not store.resolve_safe_path(orphan_rel).exists()
+        assert store.resolve_safe_path("_quarantine", orphan_rel).exists()
+        assert not abandoned_staging.exists()
+
+        # Valid committed data remains byte-identical and queryable
+        assert store.resolve_safe_path(committed_rel).read_bytes() == committed_bytes
+        prev = client.get(
+            f"/api/v1/market-data/datasets/{src_id}/preview",
+            params={"dataset_type": "l3_orderbook_events"},
+        )
+        assert prev.status_code == 200
+        assert [r["order_id"] for r in prev.json()["rows"]] == ["KEEP-1"]
+
+        # Data Health surfaces quarantined orphan metadata and ORPHANED_BATCH QA event
+        health = client.get("/api/v1/data-health").json()
+        assert health["status"] == "ok"
+        assert health["orphaned_batch_count"] == 1
+        assert health["orphaned_files"][0]["status"] == "QUARANTINED_ORPHAN"
+        assert any(ev["event_type"] == "ORPHANED_BATCH" for ev in health["quality_events"])
+
+    # Direct reconciliation re-run is idempotent and never deletes valid committed files
+    with Session(engine) as session:
+        rec2 = reconcile_orphaned_parquet_batches(
+            session=session, parquet_store=store, quarantine_orphans=True
+        )
+        assert rec2.committed_file_count == 1
+        assert rec2.missing_committed_files == []
+        assert store.resolve_safe_path(committed_rel).read_bytes() == committed_bytes
+    engine.dispose()

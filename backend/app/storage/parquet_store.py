@@ -63,6 +63,7 @@ class ParquetBatchWriteResult:
     files: list[ParquetPartitionFile]
     total_row_count: int
     aggregate_sha256: str
+    newly_promoted_paths: tuple[Path, ...] = ()
 
     def to_manifest_list(self) -> list[dict[str, Any]]:
         """Serialize sorted file manifest list."""
@@ -85,12 +86,17 @@ def _dt_to_epoch_ns(dt: datetime) -> int:
     return sec * 1_000_000_000 + utc_dt.microsecond * 1_000
 
 
-def _sha256_file(path: Path) -> str:
+def compute_file_sha256(path: Path) -> str:
+    """Compute hex SHA-256 digest of a file on disk."""
     digest = hashlib.sha256()
     with path.open("rb") as handle:
         for chunk in iter(lambda: handle.read(65536), b""):
             digest.update(chunk)
     return digest.hexdigest()
+
+
+def _sha256_file(path: Path) -> str:
+    return compute_file_sha256(path)
 
 
 class ParquetArchiveStore:
@@ -644,11 +650,73 @@ class ParquetArchiveStore:
             files=partition_files,
             total_row_count=total_rows,
             aggregate_sha256=aggregate_sha256,
+            newly_promoted_paths=tuple(promoted_new_files),
         )
+
+    def list_active_parquet_files(self) -> list[tuple[DatasetType, Path, str]]:
+        """List all promoted .parquet files in dataset partitions (excluding staging/quarantine)."""
+        found: list[tuple[DatasetType, Path, str]] = []
+        for dataset_type in DatasetType:
+            base = self.resolve_safe_path(dataset_type.value)
+            if not base.exists():
+                continue
+            for path in sorted(base.rglob("*.parquet")):
+                if path.name.startswith(".staging-") or not path.is_file():
+                    continue
+                resolved = path.resolve()
+                if not resolved.is_relative_to(self._root_dir):
+                    continue
+                rel_posix = resolved.relative_to(self._root_dir).as_posix()
+                found.append((dataset_type, resolved, rel_posix))
+        return found
+
+    def list_staging_files(self) -> list[Path]:
+        """List any leftover temporary .staging-*.parquet files under dataset directories."""
+        found: list[Path] = []
+        for dataset_type in DatasetType:
+            base = self.resolve_safe_path(dataset_type.value)
+            if not base.exists():
+                continue
+            for path in sorted(base.rglob(".staging-*.parquet")):
+                if path.is_file():
+                    found.append(path.resolve())
+        return found
+
+    def list_quarantined_parquet_files(self) -> list[tuple[str, Path, str]]:
+        """List quarantined orphan .parquet files under _quarantine/."""
+        q_root = self.resolve_safe_path("_quarantine")
+        if not q_root.exists():
+            return []
+        found: list[tuple[str, Path, str]] = []
+        for path in sorted(q_root.rglob("*.parquet")):
+            if not path.is_file():
+                continue
+            resolved = path.resolve()
+            rel_from_q = resolved.relative_to(q_root).as_posix()
+            ds_type = rel_from_q.split("/", 1)[0] if "/" in rel_from_q else "unknown"
+            rel_from_root = resolved.relative_to(self._root_dir).as_posix()
+            found.append((ds_type, resolved, rel_from_root))
+        return found
+
+    def quarantine_orphan_file(self, relative_path: str) -> Path:
+        """Move an uncommitted orphan Parquet file out of active partitions into _quarantine/."""
+        src = self.resolve_safe_path(relative_path)
+        dst = self.resolve_safe_path("_quarantine", relative_path)
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        if dst.exists():
+            if compute_file_sha256(dst) == compute_file_sha256(src):
+                src.unlink()
+                return dst
+            stem = dst.stem
+            dst = dst.with_name(f"{stem}.orphan-{uuid4().hex[:8]}{dst.suffix}")
+        src.replace(dst)
+        return dst
 
     def has_parquet_files(self, dataset_type: DatasetType) -> bool:
         """Return True if at least one Parquet file exists for the given dataset_type."""
         base = self.resolve_safe_path(dataset_type.value)
         if not base.exists():
             return False
-        return any(base.rglob("*.parquet"))
+        return any(
+            p.is_file() and not p.name.startswith(".staging-") for p in base.rglob("*.parquet")
+        )

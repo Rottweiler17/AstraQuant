@@ -1,11 +1,14 @@
 """Deterministic ingestion pipeline connecting MarketDataPort, QA, TimescaleDB & Parquet."""
 
+import contextlib
 import json
 from dataclasses import dataclass
 from datetime import UTC, date, datetime
+from pathlib import Path
 from typing import Any
 from uuid import UUID, uuid5
 
+import polars as pl
 from sqlalchemy import select
 from sqlalchemy.dialects import postgresql, sqlite
 from sqlalchemy.orm import Session
@@ -52,7 +55,11 @@ from backend.app.ingestion.qa import (
     run_option_chain_qa,
     run_trade_qa,
 )
-from backend.app.storage.parquet_store import DatasetType, ParquetArchiveStore
+from backend.app.storage.parquet_store import (
+    DatasetType,
+    ParquetArchiveStore,
+    compute_file_sha256,
+)
 
 _RESYNC_NS = UUID("6ba7b810-9dad-11d1-80b4-00c04fd430c8")
 
@@ -68,6 +75,218 @@ class BatchIngestResult:
     checksum_sha256: str
     file_manifest: list[dict[str, Any]]
     quality_report: DataQualityReport
+
+
+@dataclass(frozen=True)
+class OrphanedParquetFile:
+    """Audit descriptor for an uncommitted, incomplete-staging, or quarantined Parquet file."""
+
+    relative_path: str
+    dataset_type: str
+    batch_id_hint: str | None
+    status: str
+    sha256: str
+    size_bytes: int
+
+
+@dataclass(frozen=True)
+class BatchReconciliationReport:
+    """Result of comparing committed ingestion_batches against physical Parquet storage."""
+
+    committed_file_count: int
+    incomplete_batch_count: int
+    missing_committed_files: list[str]
+    orphaned_files: list[OrphanedParquetFile]
+    quarantined_count: int
+    cleaned_staging_count: int
+
+    @property
+    def has_active_inconsistency(self) -> bool:
+        """Return True if uncommitted orphans, staging files, incomplete or missing files exist."""
+        if self.incomplete_batch_count > 0 or self.missing_committed_files:
+            return True
+        return any(
+            o.status in ("UNCOMMITTED_ORPHAN", "INCOMPLETE_STAGING") for o in self.orphaned_files
+        )
+
+
+def _extract_batch_id_hint(filename: str) -> str | None:
+    if filename.startswith("part-") and filename.endswith(".parquet"):
+        candidate = filename[5:-8]
+        with contextlib.suppress(ValueError):
+            return str(UUID(candidate))
+    return None
+
+
+def _read_parquet_source_id_hint(path: Path) -> UUID | None:
+    with contextlib.suppress(Exception):
+        df = pl.read_parquet(path, columns=["source_id"], n_rows=1)
+        if df.height > 0:
+            raw = df["source_id"][0]
+            if raw:
+                return UUID(str(raw))
+    return None
+
+
+def detect_orphaned_parquet_batches(
+    session: Session, parquet_store: ParquetArchiveStore
+) -> BatchReconciliationReport:
+    """Inspect committed DB manifests vs. physical Parquet files without mutating disk."""
+    all_pq_batches = (
+        session.execute(
+            select(IngestionBatchModel).where(IngestionBatchModel.storage_backend == "PARQUET")
+        )
+        .scalars()
+        .all()
+    )
+    committed_paths: set[str] = set()
+    incomplete_count = 0
+    for batch in all_pq_batches:
+        if batch.publication_status == "COMMITTED":
+            for entry in batch.file_manifest or []:
+                rel = str(entry.get("relative_path", ""))
+                if rel:
+                    committed_paths.add(rel)
+        else:
+            incomplete_count += 1
+
+    missing_committed: list[str] = []
+    for rel in sorted(committed_paths):
+        path = parquet_store.resolve_safe_path(rel)
+        if not path.exists() or not path.is_file():
+            missing_committed.append(rel)
+
+    orphans: list[OrphanedParquetFile] = []
+    for ds_type, abs_path, rel_posix in parquet_store.list_active_parquet_files():
+        if rel_posix not in committed_paths:
+            orphans.append(
+                OrphanedParquetFile(
+                    relative_path=rel_posix,
+                    dataset_type=ds_type.value,
+                    batch_id_hint=_extract_batch_id_hint(abs_path.name),
+                    status="UNCOMMITTED_ORPHAN",
+                    sha256=compute_file_sha256(abs_path),
+                    size_bytes=abs_path.stat().st_size,
+                )
+            )
+
+    for st_path in parquet_store.list_staging_files():
+        rel_st = st_path.relative_to(parquet_store.root_dir).as_posix()
+        ds_hint = rel_st.split("/", 1)[0] if "/" in rel_st else "unknown"
+        orphans.append(
+            OrphanedParquetFile(
+                relative_path=rel_st,
+                dataset_type=ds_hint,
+                batch_id_hint=None,
+                status="INCOMPLETE_STAGING",
+                sha256=compute_file_sha256(st_path),
+                size_bytes=st_path.stat().st_size,
+            )
+        )
+
+    for q_ds, q_path, q_rel in parquet_store.list_quarantined_parquet_files():
+        orphans.append(
+            OrphanedParquetFile(
+                relative_path=q_rel,
+                dataset_type=q_ds,
+                batch_id_hint=_extract_batch_id_hint(q_path.name),
+                status="QUARANTINED_ORPHAN",
+                sha256=compute_file_sha256(q_path),
+                size_bytes=q_path.stat().st_size,
+            )
+        )
+
+    return BatchReconciliationReport(
+        committed_file_count=len(committed_paths),
+        incomplete_batch_count=incomplete_count,
+        missing_committed_files=missing_committed,
+        orphaned_files=orphans,
+        quarantined_count=sum(1 for o in orphans if o.status == "QUARANTINED_ORPHAN"),
+        cleaned_staging_count=0,
+    )
+
+
+def reconcile_orphaned_parquet_batches(
+    session: Session,
+    parquet_store: ParquetArchiveStore,
+    *,
+    quarantine_orphans: bool = True,
+) -> BatchReconciliationReport:
+    """Identify and safely quarantine uncommitted orphan files without touching committed data."""
+    # Mark any stale STAGED batches in DB as ORPHANED
+    staged_batches = (
+        session.execute(
+            select(IngestionBatchModel).where(IngestionBatchModel.publication_status == "STAGED")
+        )
+        .scalars()
+        .all()
+    )
+    for sb in staged_batches:
+        sb.publication_status = "ORPHANED"
+
+    # Clean abandoned staging files strictly; never touch committed files
+    cleaned_staging = 0
+    for st_path in parquet_store.list_staging_files():
+        with contextlib.suppress(OSError):
+            st_path.unlink(missing_ok=True)
+            cleaned_staging += 1
+
+    # Double-check committed set before touching any active file
+    committed_manifests: Any = (
+        session.execute(
+            select(IngestionBatchModel.file_manifest).where(
+                IngestionBatchModel.storage_backend == "PARQUET",
+                IngestionBatchModel.publication_status == "COMMITTED",
+            )
+        )
+        .scalars()
+        .all()
+    )
+    committed_paths: set[str] = {
+        str(entry.get("relative_path", ""))
+        for manifest in committed_manifests
+        for entry in (manifest or [])
+        if isinstance(entry, dict) and entry.get("relative_path")
+    }
+
+    quarantined_now = 0
+    for ds_type, abs_path, rel_posix in parquet_store.list_active_parquet_files():
+        if rel_posix in committed_paths:
+            continue
+        src_hint = _read_parquet_source_id_hint(abs_path)
+        sha = compute_file_sha256(abs_path)
+        if quarantine_orphans:
+            parquet_store.quarantine_orphan_file(rel_posix)
+            quarantined_now += 1
+        if src_hint is not None and session.get(DataSourceModel, src_hint) is not None:
+            ev_id = uuid5(_RESYNC_NS, f"orphan.{rel_posix}.{sha}")
+            if session.get(DataQualityEventModel, ev_id) is None:
+                session.add(
+                    DataQualityEventModel(
+                        quality_event_id=ev_id,
+                        source_id=src_hint,
+                        dataset_type=ds_type.value,
+                        event_ts_utc=datetime.now(UTC),
+                        event_type="ORPHANED_BATCH",
+                        severity="WARN",
+                        description=(
+                            f"Uncommitted Parquet file '{rel_posix}' (sha256={sha[:16]}) "
+                            f"reconciled as {'QUARANTINED' if quarantine_orphans else 'OPEN'}"
+                        ),
+                        recovery_status="QUARANTINED" if quarantine_orphans else "OPEN",
+                    )
+                )
+
+    session.commit()
+    post_report = detect_orphaned_parquet_batches(session, parquet_store)
+    return BatchReconciliationReport(
+        committed_file_count=post_report.committed_file_count,
+        incomplete_batch_count=post_report.incomplete_batch_count,
+        missing_committed_files=post_report.missing_committed_files,
+        orphaned_files=post_report.orphaned_files,
+        quarantined_count=quarantined_now or post_report.quarantined_count,
+        cleaned_staging_count=cleaned_staging,
+    )
 
 
 def _upsert_stmt(
@@ -284,10 +503,15 @@ class IngestionPipeline:
     ) -> None:
         existing = self._session.get(IngestionBatchModel, batch_id)
         if existing is not None:
-            if existing.checksum_sha256 != checksum_sha256 or existing.row_count != qa.row_count:
+            if (
+                existing.publication_status != "COMMITTED"
+                or existing.checksum_sha256 != checksum_sha256
+                or existing.row_count != qa.row_count
+            ):
                 raise ImmutableBatchConflictError(
-                    f"Immutable batch '{batch_id}' already exists with different content "
-                    f"(existing sha256={existing.checksum_sha256}, new={checksum_sha256})"
+                    f"Immutable batch '{batch_id}' already exists with status="
+                    f"{existing.publication_status} (existing sha256={existing.checksum_sha256}, "
+                    f"new={checksum_sha256})"
                 )
             return
 
@@ -301,6 +525,7 @@ class IngestionPipeline:
                 data_end_utc=data_end_utc,
                 row_count=qa.row_count,
                 checksum_sha256=checksum_sha256,
+                publication_status="COMMITTED",
                 file_manifest=file_manifest,
                 quality_summary=qa.to_summary_dict(),
             )
@@ -342,6 +567,38 @@ class IngestionPipeline:
         check_date = as_of_date or datetime.now(UTC).date()
         resolved_entitlement.require_storage_allowed(check_date, source_id=profile.source_id)
 
+        newly_promoted_parquet: list[Path] = []
+        in_commit = False
+        try:
+            with self._session.begin_nested():
+                results = self._execute_ingest_stages(
+                    adapter=adapter,
+                    venue=venue,
+                    base_symbol=base_symbol,
+                    batch_seed=batch_seed,
+                    newly_promoted_parquet=newly_promoted_parquet,
+                )
+            in_commit = True
+            self._session.commit()
+        except Exception:
+            if in_commit and self._session.in_transaction():
+                self._session.rollback()
+            for promoted_path in newly_promoted_parquet:
+                with contextlib.suppress(OSError):
+                    promoted_path.unlink(missing_ok=True)
+            raise
+        return results
+
+    def _execute_ingest_stages(
+        self,
+        *,
+        adapter: MarketDataPort,
+        venue: str,
+        base_symbol: str,
+        batch_seed: str,
+        newly_promoted_parquet: list[Path],
+    ) -> list[BatchIngestResult]:
+        profile = adapter.capability_profile
         results: list[BatchIngestResult] = []
 
         # 1. OHLCV bars -> PostgreSQL / TimescaleDB
@@ -499,6 +756,7 @@ class IngestionPipeline:
                 write_res = self._parquet_store.write_option_chain_subminute(
                     records=pq_rows, venue=venue, base_symbol=base_symbol, batch_id=batch_id
                 )
+                newly_promoted_parquet.extend(write_res.newly_promoted_paths)
                 manifest = write_res.to_manifest_list()
                 self._record_batch_and_issues(
                     batch_id=batch_id,
@@ -536,6 +794,7 @@ class IngestionPipeline:
                     batch_id=batch_id,
                     record_flags=qa.per_record_flags,
                 )
+                newly_promoted_parquet.extend(write_res.newly_promoted_paths)
                 manifest = write_res.to_manifest_list()
                 self._record_batch_and_issues(
                     batch_id=batch_id,
@@ -573,6 +832,7 @@ class IngestionPipeline:
                     batch_id=batch_id,
                     record_flags=qa.per_record_flags,
                 )
+                newly_promoted_parquet.extend(write_res.newly_promoted_paths)
                 manifest = write_res.to_manifest_list()
                 self._record_batch_and_issues(
                     batch_id=batch_id,
@@ -610,6 +870,7 @@ class IngestionPipeline:
                     batch_id=batch_id,
                     record_flags=qa.per_record_flags,
                 )
+                newly_promoted_parquet.extend(write_res.newly_promoted_paths)
                 manifest = write_res.to_manifest_list()
                 self._record_batch_and_issues(
                     batch_id=batch_id,
@@ -647,6 +908,7 @@ class IngestionPipeline:
                     batch_id=batch_id,
                     record_flags=qa.per_record_flags,
                 )
+                newly_promoted_parquet.extend(write_res.newly_promoted_paths)
                 manifest = write_res.to_manifest_list()
                 self._record_batch_and_issues(
                     batch_id=batch_id,
@@ -671,7 +933,6 @@ class IngestionPipeline:
                     )
                 )
 
-        self._session.commit()
         return results
 
 

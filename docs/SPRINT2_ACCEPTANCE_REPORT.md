@@ -17,23 +17,23 @@
 | Stream-isolated Data-Quality framework + SHA-256 + per-record flags | `backend/app/ingestion/qa.py` | Verified (interleaved multi-symbol, `dataset_type` persisted, crossed, stale, duplicates) |
 | Provider entitlement enforcement (storage & display gates + mismatch/expiry) | `backend/app/domain/capabilities.py`, `pipeline.py`, `market_data.py`, `capabilities.py` | Verified (negative rejection tests + HTTP 422 checks) |
 | Stream-scoped sequence-gap invalidation & explicit resynchronization lifecycle | `backend/app/ingestion/pipeline.py`, `capabilities.py`, `market_data.py` | Verified (`L1` vs `L3` stream isolation, clean batch does not auto-recover, full audit history preserved) |
-| Exchange-sequence-preserving Parquet ordering & atomic multi-date batch writes | `backend/app/storage/parquet_store.py`, `duckdb_engine.py` | Verified (sequence-over-timestamp order, 3-phase atomic staging/preflight/rollback, conflict & idempotency tests) |
-| Next.js App Router + strict TS + Tailwind (`Data Health`, `Capabilities`, `Instruments`) | `frontend/src/` | Verified (`tsc --noEmit`, `eslint .`, `vitest run` `5/5`, `next build` `7/7` static routes) |
+| Exchange-sequence-preserving Parquet ordering, atomic multi-date batch writes, & committed-manifest visibility | `backend/app/storage/parquet_store.py`, `duckdb_engine.py`, `pipeline.py`, `main.py`, migration `0005` | Verified (`publication_status='COMMITTED'` gate, zero directory globs, PG rollback cleanup, startup `_quarantine/` orphan reconciliation, Data Health alerts) |
+| Next.js App Router + strict TS + Tailwind (`Data Health`, `Capabilities`, `Instruments`) | `frontend/src/` | Verified (`tsc --noEmit`, `eslint .`, `vitest run` `6/6`, `next build` `7/7` static routes) |
 
 ---
 
 ## 2. Observed Verification Results (Post Final Correction)
 
 - **Backend:**
-  - `uv run pytest -q` -> `49 passed, 1 warning in 7.48s` (`0` failed, `0` skipped)
+  - `uv run pytest -q` -> `51 passed, 1 warning in 7.91s` (`0` failed, `0` skipped)
   - `uv run ruff check .` -> `All checks passed!`
-  - `uv run mypy backend` -> `Success: no issues found in 40 source files`
-  - `uv run alembic current` (live `astraquant_timescaledb`, `5433 -> 5432`) -> `20261208_0004 (head)`
-  - Live FastAPI `TestClient` `/api/v1/market-data/datasets/{source_id}/preview?dataset_type=option_chain_subminute`: unfiltered -> `200` (`8` rows); `cadence_sec=10` -> `200` (`8` rows); `cadence_sec=15` -> `422 UNAVAILABLE`
+  - `uv run mypy backend` -> `Success: no issues found in 41 source files`
+  - `uv run alembic upgrade head` / `current` (live `astraquant_timescaledb`, `5433 -> 5432`) -> `20261208_0005 (head)`
+  - Live FastAPI `TestClient` (with lifespan startup reconciliation) against TimescaleDB: `/api/v1/data-health` -> `200`, `status='ok'`, `batches=10`, `orphans=0`; `/datasets/{source_id}/preview?dataset_type=l3_orderbook_events` -> `200` (`4` rows); `/datasets/{source_id}/preview?dataset_type=option_chain_subminute&cadence_sec=10` -> `200` (`8` rows).
 - **Frontend:**
   - `npm run typecheck` (`tsc --noEmit`) -> exit `0`
   - `npm run lint` (`eslint .`) -> exit `0`
-  - `npm test` (`vitest run`) -> `Test Files 1 passed (1)`, `Tests 5 passed (5)`
+  - `npm test` (`vitest run`) -> `Test Files 1 passed (1)`, `Tests 6 passed (6)`
   - `npm run build` (`next build`) -> exit `0` (`7/7` static routes built)
 
 ---

@@ -262,6 +262,7 @@ class IngestionBatchModel(Base):
     data_end_utc: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
     row_count: Mapped[int] = mapped_column(BigInteger, nullable=False)
     checksum_sha256: Mapped[str] = mapped_column(Text, nullable=False)
+    publication_status: Mapped[str] = mapped_column(Text, nullable=False, default="COMMITTED")
     file_manifest: Mapped[list[dict[str, Any]]] = mapped_column(
         JSON_VARIANT, nullable=False, default=list
     )
@@ -276,6 +277,10 @@ class IngestionBatchModel(Base):
         CheckConstraint(
             "storage_backend IN ('TIMESCALEDB', 'PARQUET')",
             name="ck_ingestion_batches_backend",
+        ),
+        CheckConstraint(
+            "publication_status IN ('STAGED', 'COMMITTED', 'ROLLED_BACK', 'ORPHANED')",
+            name="ck_ingestion_batches_pub_status",
         ),
     )
 

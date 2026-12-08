@@ -57,53 +57,53 @@ def test_deterministic_seed_and_parquet_duckdb_roundtrip(tmp_path: Path) -> None
         assert ohlcv_count == 5
         assert {r.cadence_sec for r in chain_ts} == {60, 300}
 
-    duck = DuckDBQueryEngine(store)
-    summaries = {s["dataset_type"]: s for s in duck.summarize_all_datasets()}
-    assert summaries["tick_trades"]["row_count"] == 5
-    assert summaries["bbo_quotes"]["row_count"] == 7
-    assert summaries["l2_orderbook_snapshots"]["row_count"] == 4
-    assert summaries["l3_orderbook_events"]["row_count"] == 4
-    assert summaries["option_chain_subminute"]["row_count"] == 8
+        duck = DuckDBQueryEngine(store, session=session)
+        summaries = {s["dataset_type"]: s for s in duck.summarize_all_datasets()}
+        assert summaries["tick_trades"]["row_count"] == 5
+        assert summaries["bbo_quotes"]["row_count"] == 7
+        assert summaries["l2_orderbook_snapshots"]["row_count"] == 4
+        assert summaries["l3_orderbook_events"]["row_count"] == 4
+        assert summaries["option_chain_subminute"]["row_count"] == 8
 
-    # Query sub-minute option chain via DuckDB
-    submin = duck.query_option_chain_subminute(cadence_sec=10)
-    assert len(submin) == 8
+        # Query sub-minute option chain via DuckDB
+        submin = duck.query_option_chain_subminute(cadence_sec=10)
+        assert len(submin) == 8
 
-    # Verify tick provenance summary preserves BUY, SELL, UNKNOWN, observed vs inferred
-    l1_trades = build_synthetic_l1_trades_fixture()
-    prov = duck.summarize_tick_provenance(
-        profile=l1_trades.capability_profile,
-        source_id=l1_trades.capability_profile.source_id,
-    )
-    assert prov == {
-        "total": 3,
-        "buy": 1,
-        "sell": 1,
-        "unknown": 1,
-        "observed": 0,
-        "inferred": 3,
-    }
-
-    # Verify fail-closed capability enforcement on DuckDB queries
-    bbo_only = build_synthetic_l1_bbo_only_fixture()
-    with pytest.raises(CapabilityError):
-        duck.query_dataset_preview(
-            dataset_type=DatasetType.TICK_TRADES,
-            profile=bbo_only.capability_profile,
+        # Verify tick provenance summary preserves BUY, SELL, UNKNOWN, observed vs inferred
+        l1_trades = build_synthetic_l1_trades_fixture()
+        prov = duck.summarize_tick_provenance(
+            profile=l1_trades.capability_profile,
+            source_id=l1_trades.capability_profile.source_id,
         )
+        assert prov == {
+            "total": 3,
+            "buy": 1,
+            "sell": 1,
+            "unknown": 1,
+            "observed": 0,
+            "inferred": 3,
+        }
 
-    l2_fx = build_synthetic_l2_fixture()
-    with pytest.raises(CapabilityError):
-        duck.query_dataset_preview(
+        # Verify fail-closed capability enforcement on DuckDB queries
+        bbo_only = build_synthetic_l1_bbo_only_fixture()
+        with pytest.raises(CapabilityError):
+            duck.query_dataset_preview(
+                dataset_type=DatasetType.TICK_TRADES,
+                profile=bbo_only.capability_profile,
+            )
+
+        l2_fx = build_synthetic_l2_fixture()
+        with pytest.raises(CapabilityError):
+            duck.query_dataset_preview(
+                dataset_type=DatasetType.L3_ORDERBOOK_EVENTS,
+                profile=l2_fx.capability_profile,
+            )
+
+        l3_fx = build_synthetic_l3_fixture()
+        l3_rows = duck.query_dataset_preview(
             dataset_type=DatasetType.L3_ORDERBOOK_EVENTS,
-            profile=l2_fx.capability_profile,
+            profile=l3_fx.capability_profile,
+            source_id=l3_fx.capability_profile.source_id,
         )
-
-    l3_fx = build_synthetic_l3_fixture()
-    l3_rows = duck.query_dataset_preview(
-        dataset_type=DatasetType.L3_ORDERBOOK_EVENTS,
-        profile=l3_fx.capability_profile,
-        source_id=l3_fx.capability_profile.source_id,
-    )
-    assert len(l3_rows) == 4
+        assert len(l3_rows) == 4
     engine.dispose()

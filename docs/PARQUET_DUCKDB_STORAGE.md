@@ -39,9 +39,18 @@ Partition path format beneath `ASTRAQUANT_PARQUET_ROOT_DIR`:
 
 ---
 
-## 4. Parameterized, Capability-Gated DuckDB Queries
+## 4. Committed-Only DuckDB Queries, Commit Boundary & Orphan Reconciliation
 
-`DuckDBQueryEngine` executes embedded `:memory:` DuckDB SQL over `read_parquet($1, hive_partitioning=true)` using positional `$1..$n` parameters (zero string interpolation of user inputs).
-- Before returning `tick_trades`, `bbo_quotes`, `l2_orderbook_snapshots`, `l3_orderbook_events`, or `option_chain_subminute`, `DuckDBQueryEngine` enforces `DataCapabilityProfile` (including explicit `require_option_chain(cadence_sec=...)`, filtering SQL to `supported_option_chain_cadences_sec`, and stream-scoped sequence-gap checks), failing closed with `CapabilityError` on unverified/revoked capabilities or unsupported cadences.
-- DuckDB preview queries preserve exchange sequence ordering (`ORDER BY sequence_number ASC` for `l3_orderbook_events` and `ORDER BY (exchange_seq_id IS NULL) ASC, exchange_seq_id ASC` for `tick_trades`).
-- `summarize_tick_provenance()` explicitly counts `BUY`, `SELL`, `UNKNOWN`, `observed`, and `inferred` records without coercing `UNKNOWN` volume.
+1. **Committed-Batch Visibility (`ingestion_batches.publication_status`):**
+   - Parquet batches transition through an auditable commit lifecycle (`STAGED`, `COMMITTED`, `ROLLED_BACK`, `ORPHANED`).
+   - Inside `IngestionPipeline.ingest_adapter()`, PostgreSQL records (`ingestion_batches` with `publication_status = 'COMMITTED'` and full `file_manifest`) commit inside a single database transaction. If the commit or any DB write fails, PostgreSQL rolls back and any files newly promoted by that call are unlinked immediately without touching pre-existing committed data.
+2. **No Directory Globs in DuckDB (`DuckDBQueryEngine`):**
+   - `DuckDBQueryEngine` NEVER discovers Parquet files via directory globs (`**/*.parquet`). Instead it resolves the exact explicit `relative_path` list from `ingestion_batches` rows where `storage_backend = 'PARQUET'` and `publication_status = 'COMMITTED'` (or explicitly injected `published_batches` in pure unit tests), validates every path via `resolve_safe_path()`, and passes `[committed_files]` into parameterized `read_parquet($1, hive_partitioning=true)`.
+   - Rolled-back transactions or crashed writes whose files exist on disk without a `COMMITTED` manifest row are therefore never queryable.
+3. **Startup / On-Demand Orphan Reconciliation (`reconcile_orphaned_parquet_batches`):**
+   - `detect_orphaned_parquet_batches()` (read-only) and `reconcile_orphaned_parquet_batches()` (invoked during FastAPI `lifespan` startup and available directly) compare physical active `.parquet` and `.staging-*` files against `COMMITTED` DB manifests.
+   - Valid committed files are never modified or deleted. Uncommitted active orphan files are moved out of active partitions into `_quarantine/`, abandoned `.staging-*` files are cleaned, `STAGED` rows are marked `ORPHANED`, an `ORPHANED_BATCH` audit event is recorded, and `/api/v1/data-health` exposes `orphaned_batch_count`, `incomplete_batch_count`, `missing_committed_file_count`, and `orphaned_files`.
+4. **Parameterized, Capability-Gated Analytical Queries:**
+   - Before returning `tick_trades`, `bbo_quotes`, `l2_orderbook_snapshots`, `l3_orderbook_events`, or `option_chain_subminute`, `DuckDBQueryEngine` enforces `DataCapabilityProfile` (including explicit `require_option_chain(cadence_sec=...)`, filtering SQL to `supported_option_chain_cadences_sec`, and stream-scoped sequence-gap checks), failing closed with `CapabilityError` on unverified/revoked capabilities or unsupported cadences.
+   - DuckDB preview queries preserve exchange sequence ordering (`ORDER BY sequence_number ASC` for `l3_orderbook_events` and `ORDER BY (exchange_seq_id IS NULL) ASC, exchange_seq_id ASC` for `tick_trades`).
+   - `summarize_tick_provenance()` explicitly counts `BUY`, `SELL`, `UNKNOWN`, `observed`, and `inferred` records without coercing `UNKNOWN` volume.

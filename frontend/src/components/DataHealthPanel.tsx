@@ -93,6 +93,33 @@ export function DataHealthPanel() {
         </div>
       </section>
 
+      {(data.orphaned_batch_count ?? 0) > 0 ||
+      (data.incomplete_batch_count ?? 0) > 0 ||
+      (data.missing_committed_file_count ?? 0) > 0 ? (
+        <div
+          role="status"
+          className="rounded border border-rose-700 bg-rose-950/70 p-4 text-xs text-rose-200"
+        >
+          <p className="font-semibold uppercase">
+            UNCOMMITTED / ORPHANED PARQUET ARTIFACTS DETECTED (EXCLUDED FROM QUERIES)
+          </p>
+          <p className="mt-1">
+            Orphaned files: {data.orphaned_batch_count ?? 0} | Incomplete DB batches:{" "}
+            {data.incomplete_batch_count ?? 0} | Missing committed files:{" "}
+            {data.missing_committed_file_count ?? 0}
+          </p>
+          {data.orphaned_files && data.orphaned_files.length > 0 ? (
+            <ul className="mt-2 list-disc space-y-1 pl-4 font-mono">
+              {data.orphaned_files.map((orf) => (
+                <li key={orf.relative_path}>
+                  [{orf.status}] {orf.relative_path} ({orf.size_bytes} B)
+                </li>
+              ))}
+            </ul>
+          ) : null}
+        </div>
+      ) : null}
+
       <section className="rounded border border-slate-800 bg-slate-900 p-4">
         <h2 className="mb-3 text-sm font-semibold uppercase tracking-wider text-slate-300">
           Parquet Analytical Archive (DuckDB)
@@ -161,6 +188,9 @@ export function DataHealthPanel() {
                     </td>
                     <td className="py-2 pr-4 font-mono text-xs text-slate-300">
                       {b.storage_uri}
+                      {b.publication_status && b.publication_status !== "COMMITTED"
+                        ? ` [${b.publication_status}]`
+                        : ""}
                       {b.file_manifest && b.file_manifest.length > 1
                         ? ` (${b.file_manifest.length} partitions)`
                         : ""}

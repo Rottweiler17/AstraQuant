@@ -11,6 +11,7 @@ from sqlalchemy.orm import Session
 from backend.app.core.config import Settings, get_settings
 from backend.app.db.models import DataQualityEventModel, DataSourceModel, IngestionBatchModel
 from backend.app.db.session import check_database_health, get_db
+from backend.app.ingestion.pipeline import detect_orphaned_parquet_batches
 from backend.app.storage.duckdb_engine import DuckDBQueryEngine
 from backend.app.storage.parquet_store import ParquetArchiveStore
 
@@ -33,6 +34,7 @@ class IngestionBatchView(BaseModel):
     data_end_utc: datetime
     row_count: int
     checksum_sha256: str
+    publication_status: str = "COMMITTED"
     file_manifest: list[dict[str, Any]]
     quality_summary: dict[str, Any]
     ingested_at_utc: datetime
@@ -70,6 +72,19 @@ class ParquetDatasetSummaryView(BaseModel):
     max_ts_exchange_ns: int | None
 
 
+class OrphanedParquetFileView(BaseModel):
+    """Uncommitted, incomplete-staging, or quarantined Parquet artifact status."""
+
+    model_config = ConfigDict(frozen=True)
+
+    relative_path: str
+    dataset_type: str
+    batch_id_hint: str | None = None
+    status: str
+    sha256: str
+    size_bytes: int
+
+
 class DataHealthResponse(BaseModel):
     """Unified Data Health dashboard payload."""
 
@@ -80,6 +95,10 @@ class DataHealthResponse(BaseModel):
     total_batches: int
     total_quality_events: int
     contains_synthetic_data: bool
+    orphaned_batch_count: int = 0
+    incomplete_batch_count: int = 0
+    missing_committed_file_count: int = 0
+    orphaned_files: list[OrphanedParquetFileView] = []
     batches: list[IngestionBatchView]
     quality_events: list[QualityEventView]
     parquet_datasets: list[ParquetDatasetSummaryView]
@@ -114,6 +133,7 @@ def get_data_health(
             data_end_utc=b.data_end_utc,
             row_count=b.row_count,
             checksum_sha256=b.checksum_sha256,
+            publication_status=b.publication_status,
             file_manifest=b.file_manifest,
             quality_summary=b.quality_summary,
             ingested_at_utc=b.ingested_at_utc,
@@ -148,13 +168,29 @@ def get_data_health(
     ]
 
     store = ParquetArchiveStore(settings.parquet_root_dir)
-    duck = DuckDBQueryEngine(store)
+    duck = DuckDBQueryEngine(store, session=db)
     parquet_datasets = [
         ParquetDatasetSummaryView(**item) for item in duck.summarize_all_datasets()
     ]
+    reconcile_report = detect_orphaned_parquet_batches(session=db, parquet_store=store)
+    orphan_views = [
+        OrphanedParquetFileView(
+            relative_path=o.relative_path,
+            dataset_type=o.dataset_type,
+            batch_id_hint=o.batch_id_hint,
+            status=o.status,
+            sha256=o.sha256,
+            size_bytes=o.size_bytes,
+        )
+        for o in reconcile_report.orphaned_files
+    ]
 
     contains_synthetic = any(b.is_synthetic for b in batches)
-    overall_status = "ok" if db_health.get("status") == "ok" else "degraded"
+    overall_status = (
+        "ok"
+        if db_health.get("status") == "ok" and not reconcile_report.has_active_inconsistency
+        else "degraded"
+    )
 
     return DataHealthResponse(
         status=overall_status,
@@ -162,6 +198,10 @@ def get_data_health(
         total_batches=len(batches),
         total_quality_events=len(quality_events),
         contains_synthetic_data=contains_synthetic,
+        orphaned_batch_count=len(orphan_views),
+        incomplete_batch_count=reconcile_report.incomplete_batch_count,
+        missing_committed_file_count=len(reconcile_report.missing_committed_files),
+        orphaned_files=orphan_views,
         batches=batches,
         quality_events=quality_events,
         parquet_datasets=parquet_datasets,

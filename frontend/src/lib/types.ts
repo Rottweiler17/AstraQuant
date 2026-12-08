@@ -29,6 +29,7 @@ export interface IngestionBatchView {
   data_end_utc: string;
   row_count: number;
   checksum_sha256: string;
+  publication_status?: string;
   file_manifest?: Array<{
     relative_path: string;
     day_key?: string;
@@ -63,12 +64,25 @@ export interface ParquetDatasetSummaryView {
   max_ts_exchange_ns: number | null;
 }
 
+export interface OrphanedParquetFileView {
+  relative_path: string;
+  dataset_type: string;
+  batch_id_hint?: string | null;
+  status: string;
+  sha256: string;
+  size_bytes: number;
+}
+
 export interface DataHealthResponse {
   status: string;
   database: DatabaseHealthView;
   total_batches: number;
   total_quality_events: number;
   contains_synthetic_data: boolean;
+  orphaned_batch_count?: number;
+  incomplete_batch_count?: number;
+  missing_committed_file_count?: number;
+  orphaned_files?: OrphanedParquetFileView[];
   batches: IngestionBatchView[];
   quality_events: QualityEventView[];
   parquet_datasets: ParquetDatasetSummaryView[];

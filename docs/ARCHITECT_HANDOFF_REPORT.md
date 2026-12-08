@@ -26,30 +26,29 @@ All four remaining Principal Architect review findings have been implemented and
    - Updated `/api/v1/data-capabilities` and `frontend/src/components/CapabilityCoveragePanel.tsx` to render explicit option-chain availability, verified cadences, distinct verification vs. contractual approval statuses, and stream-scoped sequence-gap banners.
 3. **Preserve Authoritative Exchange Event Ordering:**
    - `backend/app/storage/parquet_store.py` (`_sort_partition_table()`) & `backend/app/storage/duckdb_engine.py`: Preserved `sequence_number ASC` primary ordering for `L3` MBO events and `(exchange_seq_id IS NULL) ASC, exchange_seq_id ASC` primary ordering for sequenced `tick_trades` across Parquet writes and DuckDB previews, never reordering exchange sequence events by `ts_exchange_ns` when timestamp anomalies occur (which remain logged by QA), with documented deterministic ordering and stable retries for unsequenced datasets.
-4. **Atomic Multi-Date Parquet Batches:**
+4. **Atomic Multi-Date Parquet Batches & Committed-Manifest Batch Visibility:**
    - `backend/app/storage/parquet_store.py` (`_write_partitioned_rows()`): Implemented 3-phase multi-date atomic writes—staging and SHA-256 hashing all partitions before preflighting every target file, promoting only after all partition checks pass, preserving identical retry idempotency, never overwriting existing immutable files, and rolling back any newly promoted files plus all staging files on conflict or I/O failure.
+   - `backend/app/db/models.py`, Alembic `20261208_0005`, `backend/app/ingestion/pipeline.py`, `backend/app/storage/duckdb_engine.py`, `backend/app/api/v1/data_health.py`, `backend/app/main.py`, & `frontend/src/components/DataHealthPanel.tsx`: Introduced `ingestion_batches.publication_status` (`STAGED`, `COMMITTED`, `ROLLED_BACK`, `ORPHANED`), eliminated directory-glob Parquet discovery in `DuckDBQueryEngine` so analytical queries read exclusively from `COMMITTED` DB manifests (plus clean PG rollback cleanup inside `ingest_adapter()`), added startup and on-demand orphan reconciliation (`reconcile_orphaned_parquet_batches` safely moving uncommitted orphans into `_quarantine/` without touching valid committed data), and surfaced incomplete/orphaned artifacts in `/api/v1/data-health` and `DataHealthPanel`.
 5. **Documentation Updated:**
    - `docs/MARKET_DATA_PORT_SPECIFICATION.md`, `docs/DATA_QUALITY_SPECIFICATION.md`, `docs/PARQUET_DUCKDB_STORAGE.md`, `docs/DATABASE_SCHEMA.md`, `docs/IMPLEMENTATION_ROADMAP.md`, `docs/SPRINT2_ACCEPTANCE_REPORT.md`, `docs/ARCHITECT_HANDOFF_REPORT.md`, `TASKS.md`, `README.md`, and `for Zip.md`.
 
 ## 2. Verification & Observed Outputs
 - **Backend Automated Suite (post final Python/test edit, `PYTHONDONTWRITEBYTECODE=1`):**
-  - `uv run pytest -q` -> `49 passed, 1 warning in 7.48s` (0 failed, 0 skipped; includes `tests/test_sprint2_final_corrections.py` covering all four corrections + cadence-aware option-chain Parquet preview enforcement, and `tests/test_virtual_only_isolation.py`).
+  - `uv run pytest -q` -> `51 passed, 1 warning in 7.91s` (0 failed, 0 skipped; covers `tests/test_sprint2_final_corrections.py` regression suites for committed-manifest visibility, PG rollback isolation, startup orphan reconciliation, cadence-aware option-chain preview, stream-isolated gaps, exchange sequence ordering, and multi-date batch atomicity, plus `tests/test_virtual_only_isolation.py`).
   - `uv run ruff check .` -> `All checks passed!`
-  - `uv run mypy backend` -> `Success: no issues found in 40 source files`
+  - `uv run mypy backend` -> `Success: no issues found in 41 source files`
   - Python bytecode cleanup (`backend/`, `tests/`) -> `REMAINING_CACHE_COUNT: 0`.
 - **Frontend Automated Suite (post final TypeScript edit):**
   - `npm run typecheck` (`tsc --noEmit`) -> Exit 0 (`strict: true`, 0 errors).
   - `npm run lint` (`eslint .`) -> Exit 0 (0 errors, 0 warnings).
-  - `npm test` (`vitest run`) -> `Test Files 1 passed (1)`, `Tests 5 passed (5)` in `src/__tests__/components.test.tsx`.
-  - `npm run build` (`next build`) -> Exit 0; compiled in `3.9s`, generated `7/7` static pages (`/`, `/_not-found`, `/capabilities`, `/data-health`, `/instruments`).
+  - `npm test` (`vitest run`) -> `Test Files 1 passed (1)`, `Tests 6 passed (6)` in `src/__tests__/components.test.tsx`.
+  - `npm run build` (`next build`) -> Exit 0; compiled in `11.6s`, generated `7/7` static pages (`/`, `/_not-found`, `/capabilities`, `/data-health`, `/instruments`).
 - **Live PostgreSQL / TimescaleDB Verification (`astraquant_timescaledb`, `timescale/timescaledb:2.20.3-pg16`, port `5433 -> 5432`):**
-  - `uv run alembic current` -> `20261208_0004 (head)`.
-  - FastAPI `TestClient` against live TimescaleDB:
-    - `GET /api/v1/health/ready` -> `200`, `{'status': 'ok', 'dialect': 'postgresql', 'timescaledb_installed': True, 'timescaledb_version': '2.20.3'}`
-    - `GET /api/v1/data-capabilities` -> `200`, 5 synthetic sources (`SYNTHETIC_OHLCV_FIXTURE` with `option_chain_available=True`, cadences `[10, 60, 300]`; L1/L2/L3 fixtures with `option_chain_available=False`)
-    - `GET /api/v1/market-data/option-chain?cadence_sec=60` -> `200` (`6` rows); `?cadence_sec=10` -> `200` (`8` rows); `?cadence_sec=15` -> `422 UNAVAILABLE`
-    - `GET /api/v1/market-data/datasets/{source_id}/preview?dataset_type=option_chain_subminute`: unfiltered -> `200` (`8` rows); `?cadence_sec=10` -> `200` (`8` rows); `?cadence_sec=15` -> `422 UNAVAILABLE`
-    - `GET /api/v1/data-health` -> `200` (`10` batches).
+  - `uv run alembic upgrade head` -> `Running upgrade 20261208_0004 -> 20261208_0005`; `uv run alembic current` -> `20261208_0005 (head)`.
+  - Re-seeded `10` synthetic batches cleanly (`SEEDED_BATCHES: 10`), then ran `with TestClient(create_app())` (lifespan reconciliation + live TimescaleDB):
+    - `GET /api/v1/data-health` -> `200`, `status='ok'`, `batches=10`, `orphans=0`, committed Parquet row counts (`tick_trades=5`, `bbo_quotes=7`, `l2_orderbook_snapshots=4`, `l3_orderbook_events=4`, `option_chain_subminute=8`)
+    - `GET /api/v1/market-data/datasets/{l3_source_id}/preview?dataset_type=l3_orderbook_events` -> `200` (`4` rows)
+    - `GET /api/v1/market-data/datasets/{ohlcv_source_id}/preview?dataset_type=option_chain_subminute&cadence_sec=10` -> `200` (`8` rows).
 
 ## 3. Scope, Non-Execution & Governance Invariants
 - Sprint 0 and Sprint 1 remain Approved; Sprint 2 awaits Principal Architect sign-off; Sprint 3 has NOT been started and approved roadmap milestones remain intact.
