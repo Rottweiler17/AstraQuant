@@ -119,6 +119,7 @@ class LocalFileMarketDataAdapter(MarketDataPort):
     def load_option_chain(self) -> Sequence[OptionChainSnapshotRecord]:
         if self._option_chain_path is None:
             return []
+        self._profile.require_option_chain()
         rows = self._read_tabular(self._option_chain_path)
         records: list[OptionChainSnapshotRecord] = []
         for row in rows:
@@ -135,13 +136,15 @@ class LocalFileMarketDataAdapter(MarketDataPort):
                     f"Unsupported option contract_type '{row['contract_type']}'; expected CE or PE"
                 )
             ct: Literal["CE", "PE"] = "CE" if ct_raw == "CE" else "PE"
+            cadence_sec = int(str(row.get("cadence_sec") or 60))
+            self._profile.require_option_chain(cadence_sec=cadence_sec)
             records.append(
                 OptionChainSnapshotRecord(
                     instrument_id=inst_id,
                     underlying_id=underlying_id,
                     canonical_symbol=sym,
                     source_id=self._profile.source_id,
-                    cadence_sec=int(str(row.get("cadence_sec") or 60)),
+                    cadence_sec=cadence_sec,
                     expiry_date=datetime.fromisoformat(str(row["expiry_date"])).date(),
                     strike_price=Decimal(str(row["strike_price"])),
                     contract_type=ct,

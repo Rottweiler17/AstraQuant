@@ -52,7 +52,7 @@ from backend.app.ingestion.qa import (
     run_option_chain_qa,
     run_trade_qa,
 )
-from backend.app.storage.parquet_store import ParquetArchiveStore
+from backend.app.storage.parquet_store import DatasetType, ParquetArchiveStore
 
 _RESYNC_NS = UUID("6ba7b810-9dad-11d1-80b4-00c04fd430c8")
 
@@ -88,24 +88,30 @@ def record_stream_resynchronization(
     session: Session,
     *,
     source_id: UUID,
+    dataset_type: DatasetType | str,
     canonical_symbol: str,
     resync_ts_utc: datetime,
     resync_ref: str,
-    description: str = "Explicit book snapshot resynchronization completed",
+    description: str = "Explicit stream resynchronization completed",
 ) -> int:
-    """Resolve OPEN SEQ_GAP events for a stream while preserving full QA & recovery history."""
+    """Resolve OPEN SEQ_GAP events for an exact (source, dataset_type, symbol) stream."""
     if resync_ts_utc.tzinfo is None:
         raise ValueError("resync_ts_utc must be timezone-aware UTC")
     utc_ts = resync_ts_utc.astimezone(UTC)
+    stream_name = (
+        dataset_type.value if isinstance(dataset_type, DatasetType) else str(dataset_type).strip()
+    )
+    if not stream_name:
+        raise ValueError("dataset_type must be non-empty for stream-isolated resynchronization")
 
     open_gaps = (
         session.execute(
             select(DataQualityEventModel).where(
                 DataQualityEventModel.source_id == source_id,
+                DataQualityEventModel.dataset_type == stream_name,
+                DataQualityEventModel.canonical_symbol == canonical_symbol,
                 DataQualityEventModel.event_type == "SEQ_GAP",
                 DataQualityEventModel.recovery_status == "OPEN",
-                (DataQualityEventModel.canonical_symbol == canonical_symbol)
-                | (DataQualityEventModel.canonical_symbol.is_(None)),
             )
         )
         .scalars()
@@ -117,18 +123,23 @@ def record_stream_resynchronization(
         gap_row.resync_ref = resync_ref
 
     resync_event_id = uuid5(
-        _RESYNC_NS, f"resync.{source_id}.{canonical_symbol}.{utc_ts.isoformat()}.{resync_ref}"
+        _RESYNC_NS,
+        f"resync.{source_id}.{stream_name}.{canonical_symbol}.{utc_ts.isoformat()}.{resync_ref}",
     )
     if session.get(DataQualityEventModel, resync_event_id) is None:
         session.add(
             DataQualityEventModel(
                 quality_event_id=resync_event_id,
                 source_id=source_id,
+                dataset_type=stream_name,
                 canonical_symbol=canonical_symbol,
                 event_ts_utc=utc_ts,
                 event_type="RESYNC_COMPLETED",
                 severity="INFO",
-                description=f"{description} (ref={resync_ref}, resolved_gaps={len(open_gaps)})",
+                description=(
+                    f"{description} [stream={stream_name}] "
+                    f"(ref={resync_ref}, resolved_gaps={len(open_gaps)})"
+                ),
                 recovery_status="RESYNCHRONIZED",
                 resolved_ts_utc=utc_ts,
                 resync_ref=resync_ref,
@@ -195,6 +206,10 @@ class IngestionPipeline:
                     depth_levels=profile.depth_levels,
                     snapshot_cadence_ms=profile.snapshot_cadence_ms,
                     order_event_stream_avail=profile.order_event_stream_available,
+                    option_chain_available=profile.option_chain_available,
+                    supported_option_chain_cadences_sec=list(
+                        profile.supported_option_chain_cadences_sec
+                    ),
                     historical_depth_available=profile.historical_depth_available,
                     historical_trade_available=profile.historical_trade_available,
                     effective_from=profile.effective_from,
@@ -297,6 +312,7 @@ class IngestionPipeline:
                     DataQualityEventModel(
                         quality_event_id=ev_id,
                         source_id=issue.source_id,
+                        dataset_type=issue.dataset_type,
                         canonical_symbol=issue.canonical_symbol,
                         event_ts_utc=issue.event_ts_utc,
                         event_type=issue.event_type,
@@ -397,6 +413,8 @@ class IngestionPipeline:
         # 2. Option-chain snapshots (>= 60s -> TimescaleDB, < 60s -> Parquet)
         chain_rows = adapter.load_option_chain()
         if chain_rows:
+            for cadence in sorted({r.cadence_sec for r in chain_rows}):
+                profile.require_option_chain(cadence_sec=cadence)
             ts_rows = [r for r in chain_rows if r.cadence_sec >= 60]
             pq_rows = [r for r in chain_rows if r.cadence_sec < 60]
 
@@ -474,7 +492,9 @@ class IngestionPipeline:
                 )
 
             if pq_rows:
-                qa_pq = run_option_chain_qa(pq_rows, profile.source_id)
+                qa_pq = run_option_chain_qa(
+                    pq_rows, profile.source_id, dataset_type="option_chain_subminute"
+                )
                 batch_id = synthetic_uuid(f"batch.optchain.pq.{profile.source_id}.{batch_seed}")
                 write_res = self._parquet_store.write_option_chain_subminute(
                     records=pq_rows, venue=venue, base_symbol=base_symbol, batch_id=batch_id

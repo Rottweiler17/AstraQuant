@@ -1,5 +1,6 @@
 """Partitioned Parquet analytical storage with path-traversal protection & immutability."""
 
+import contextlib
 import hashlib
 import json
 from collections.abc import Sequence
@@ -466,6 +467,75 @@ class ParquetArchiveStore:
             aggregate_sha256=agg,
         )
 
+    def _sort_partition_table(
+        self,
+        *,
+        day_rows: list[dict[str, Any]],
+        dataset_type: DatasetType,
+        schema: pa.Schema,
+    ) -> pa.Table:
+        """Order partition rows deterministically, preserving exchange sequences when present."""
+        prepared: list[dict[str, Any]] = []
+        for idx, row in enumerate(day_rows):
+            item = dict(row)
+            item["_arrival_idx"] = idx
+            if dataset_type == DatasetType.TICK_TRADES:
+                item["_seq_is_null"] = item.get("exchange_seq_id") is None
+            prepared.append(item)
+
+        if dataset_type == DatasetType.L3_ORDERBOOK_EVENTS:
+            sort_cols = [
+                "sequence_number",
+                "ts_exchange_ns",
+                "ts_receipt_ns",
+                "canonical_symbol",
+                "order_id",
+                "event_type",
+                "_arrival_idx",
+            ]
+        elif dataset_type == DatasetType.TICK_TRADES:
+            sort_cols = [
+                "_seq_is_null",
+                "exchange_seq_id",
+                "ts_exchange_ns",
+                "ts_receipt_ns",
+                "canonical_symbol",
+                "trade_id",
+                "_arrival_idx",
+            ]
+        elif dataset_type == DatasetType.BBO_QUOTES:
+            sort_cols = [
+                "ts_exchange_ns",
+                "ts_receipt_ns",
+                "canonical_symbol",
+                "bid_px",
+                "ask_px",
+                "_arrival_idx",
+            ]
+        elif dataset_type == DatasetType.L2_ORDERBOOK_SNAPSHOTS:
+            sort_cols = [
+                "ts_exchange_ns",
+                "ts_receipt_ns",
+                "canonical_symbol",
+                "snapshot_type",
+                "_arrival_idx",
+            ]
+        else:
+            sort_cols = [
+                "ts_exchange_ns",
+                "ts_receipt_ns",
+                "cadence_sec",
+                "canonical_symbol",
+                "contract_type",
+                "strike_price",
+                "_arrival_idx",
+            ]
+
+        df = pl.DataFrame(prepared).sort(sort_cols, nulls_last=True, maintain_order=True)
+        drop_cols = [c for c in ("_arrival_idx", "_seq_is_null") if c in df.columns]
+        df = df.drop(drop_cols)
+        return df.to_arrow().cast(schema)
+
     def _write_partitioned_rows(
         self,
         *,
@@ -481,29 +551,36 @@ class ParquetArchiveStore:
             day_key = str(row.pop("day_key"))
             grouped.setdefault(day_key, []).append(row)
 
-        partition_files: list[ParquetPartitionFile] = []
-        for day_key, day_rows in sorted(grouped.items()):
-            day_dt = datetime.fromisoformat(f"{day_key}T00:00:00+00:00")
-            part_dir = self.partition_dir(dataset_type, venue, base_symbol, day_dt)
-            part_dir.mkdir(parents=True, exist_ok=True)
-            rel_dir = str(part_dir.relative_to(self._root_dir))
-            target_file = self.resolve_safe_path(rel_dir, f"part-{batch_id}.parquet")
-            staging_file = self.resolve_safe_path(
-                rel_dir, f".staging-{batch_id}-{uuid4().hex}.parquet"
-            )
+        staged_items: list[tuple[str, Path, Path, Path, int, str]] = []
+        created_dirs: list[Path] = []
+        promoted_new_files: list[Path] = []
+        preexisting_identical_targets: set[Path] = set()
 
-            sort_cols = ["ts_exchange_ns"]
-            if "sequence_number" in schema.names:
-                sort_cols.append("sequence_number")
-            if "canonical_symbol" in schema.names:
-                sort_cols.append("canonical_symbol")
+        try:
+            # Phase 1: Stage & hash every partition file before inspecting/promoting targets.
+            for day_key, day_rows in sorted(grouped.items()):
+                day_dt = datetime.fromisoformat(f"{day_key}T00:00:00+00:00")
+                part_dir = self.partition_dir(dataset_type, venue, base_symbol, day_dt)
+                if not part_dir.exists():
+                    part_dir.mkdir(parents=True, exist_ok=True)
+                    created_dirs.append(part_dir)
+                rel_dir = str(part_dir.relative_to(self._root_dir))
+                target_file = self.resolve_safe_path(rel_dir, f"part-{batch_id}.parquet")
+                staging_file = self.resolve_safe_path(
+                    rel_dir, f".staging-{batch_id}-{uuid4().hex}.parquet"
+                )
 
-            df = pl.DataFrame(day_rows).sort(sort_cols)
-            table = df.to_arrow().cast(schema)
-
-            try:
+                table = self._sort_partition_table(
+                    day_rows=day_rows, dataset_type=dataset_type, schema=schema
+                )
                 pq.write_table(table, staging_file, compression="zstd")
                 new_sha = _sha256_file(staging_file)
+                staged_items.append(
+                    (day_key, part_dir, target_file, staging_file, len(day_rows), new_sha)
+                )
+
+            # Phase 2: Preflight every target before promoting any partition.
+            for _day_key, _part_dir, target_file, _staging_file, _rc, new_sha in staged_items:
                 if target_file.exists():
                     existing_sha = _sha256_file(target_file)
                     if existing_sha != new_sha:
@@ -511,22 +588,46 @@ class ParquetArchiveStore:
                             f"Immutable Parquet batch conflict for '{target_file}': "
                             f"existing sha256={existing_sha} != new sha256={new_sha}"
                         )
-                    # Identical content on retry -> idempotent, never overwrite
-                    staging_file.unlink()
-                else:
-                    staging_file.replace(target_file)
-            finally:
-                if staging_file.exists():
-                    staging_file.unlink()
+                    preexisting_identical_targets.add(target_file)
 
-            partition_files.append(
-                ParquetPartitionFile(
-                    relative_path=target_file.relative_to(self._root_dir).as_posix(),
-                    day_key=day_key,
-                    row_count=len(day_rows),
-                    sha256=_sha256_file(target_file),
+            # Phase 3: Promote all new partitions (identical existing ones stay untouched).
+            partition_files: list[ParquetPartitionFile] = []
+            for day_key, _part_dir, target_file, staging_file, row_count, new_sha in staged_items:
+                if target_file in preexisting_identical_targets:
+                    staging_file.unlink(missing_ok=True)
+                else:
+                    if target_file.exists():
+                        existing_sha = _sha256_file(target_file)
+                        if existing_sha != new_sha:
+                            raise ImmutableBatchConflictError(
+                                f"Immutable Parquet batch conflict for '{target_file}': "
+                                f"existing sha256={existing_sha} != new sha256={new_sha}"
+                            )
+                        staging_file.unlink(missing_ok=True)
+                    else:
+                        staging_file.replace(target_file)
+                        promoted_new_files.append(target_file)
+
+                partition_files.append(
+                    ParquetPartitionFile(
+                        relative_path=target_file.relative_to(self._root_dir).as_posix(),
+                        day_key=day_key,
+                        row_count=row_count,
+                        sha256=_sha256_file(target_file),
+                    )
                 )
-            )
+        except Exception:
+            for promoted in promoted_new_files:
+                promoted.unlink(missing_ok=True)
+            for _d, _pd, _tf, staging_file, _rc, _sha in staged_items:
+                staging_file.unlink(missing_ok=True)
+            for created_dir in reversed(created_dirs):
+                with contextlib.suppress(OSError):
+                    created_dir.rmdir()
+            raise
+        finally:
+            for _d, _pd, _tf, staging_file, _rc, _sha in staged_items:
+                staging_file.unlink(missing_ok=True)
 
         partition_files.sort(key=lambda item: item.relative_path)
         manifest_payload = json.dumps(

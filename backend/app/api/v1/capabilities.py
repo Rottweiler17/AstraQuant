@@ -58,6 +58,8 @@ class SourceCapabilityCoverageView(BaseModel):
     depth_levels: int
     snapshot_cadence_ms: int | None
     order_event_stream_available: bool
+    option_chain_available: bool
+    supported_option_chain_cadences_sec: list[int]
     capability_verification_status: str
     contractual_approval_status: str
     entitlement_active: bool
@@ -67,6 +69,7 @@ class SourceCapabilityCoverageView(BaseModel):
     redistribution_allowed: bool
     has_unresolved_sequence_gaps: bool
     unresolved_sequence_gap_symbols: list[str]
+    unresolved_sequence_gap_streams: list[dict[str, str]]
     effective_from: date
     features: list[FeatureSupportStatusView]
 
@@ -146,17 +149,30 @@ def get_data_capabilities(
         )
     ).scalars().all()
     gaps_by_source: dict[object, list[str]] = {}
+    gap_streams_by_source: dict[object, list[dict[str, str]]] = {}
+    gap_datasets_by_source: dict[object, set[str]] = {}
     for gap in open_gaps:
         sym = gap.canonical_symbol or "<STREAM_UNSPECIFIED>"
+        ds = gap.dataset_type or "<STREAM_UNSPECIFIED>"
         gaps_by_source.setdefault(gap.source_id, [])
         if sym not in gaps_by_source[gap.source_id]:
             gaps_by_source[gap.source_id].append(sym)
+        gap_datasets_by_source.setdefault(gap.source_id, set()).add(ds)
+        entry = {"dataset_type": ds, "canonical_symbol": sym}
+        gap_streams_by_source.setdefault(gap.source_id, [])
+        if entry not in gap_streams_by_source[gap.source_id]:
+            gap_streams_by_source[gap.source_id].append(entry)
 
     today = datetime.now(UTC).date()
     views: list[SourceCapabilityCoverageView] = []
     for source, prof_row in rows:
         gap_symbols = sorted(gaps_by_source.get(source.source_id, []))
-        has_gaps = len(gap_symbols) > 0
+        gap_datasets = tuple(sorted(gap_datasets_by_source.get(source.source_id, set())))
+        gap_stream_entries = sorted(
+            gap_streams_by_source.get(source.source_id, []),
+            key=lambda x: (x["dataset_type"], x["canonical_symbol"]),
+        )
+        has_gaps = len(gap_stream_entries) > 0
 
         profile = DataCapabilityProfile(
             profile_id=prof_row.profile_id,
@@ -171,9 +187,14 @@ def get_data_capabilities(
             depth_levels=prof_row.depth_levels,
             snapshot_cadence_ms=prof_row.snapshot_cadence_ms,
             order_event_stream_available=prof_row.order_event_stream_avail,
+            option_chain_available=prof_row.option_chain_available,
+            supported_option_chain_cadences_sec=tuple(
+                int(c) for c in (prof_row.supported_option_chain_cadences_sec or [])
+            ),
             historical_depth_available=prof_row.historical_depth_available,
             historical_trade_available=prof_row.historical_trade_available,
             has_sequence_gaps=has_gaps,
+            unresolved_gap_streams=gap_datasets,
             effective_from=prof_row.effective_from,
             effective_to=prof_row.effective_to,
             entitlement_status=EntitlementVerificationStatus(prof_row.entitlement_status),
@@ -219,6 +240,10 @@ def get_data_capabilities(
                 depth_levels=profile.depth_levels,
                 snapshot_cadence_ms=profile.snapshot_cadence_ms,
                 order_event_stream_available=profile.order_event_stream_available,
+                option_chain_available=profile.option_chain_available,
+                supported_option_chain_cadences_sec=list(
+                    profile.supported_option_chain_cadences_sec
+                ),
                 capability_verification_status=profile.entitlement_status.value,
                 contractual_approval_status=contractual_status,
                 entitlement_active=entitlement_active,
@@ -228,6 +253,7 @@ def get_data_capabilities(
                 redistribution_allowed=ent_row.redistribution_allowed if ent_row else False,
                 has_unresolved_sequence_gaps=has_gaps,
                 unresolved_sequence_gap_symbols=gap_symbols,
+                unresolved_sequence_gap_streams=gap_stream_entries,
                 effective_from=profile.effective_from,
                 features=_build_feature_matrix(profile),
             )

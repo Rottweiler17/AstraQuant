@@ -26,6 +26,7 @@ class QualityIssueSpec(BaseModel):
     model_config = ConfigDict(frozen=True)
 
     source_id: UUID
+    dataset_type: str | None = None
     canonical_symbol: str | None = None
     event_ts_utc: datetime
     event_type: Literal[
@@ -101,6 +102,7 @@ def _check_stream_monotonic_and_duplicates(
     timestamps: Sequence[datetime],
     dedup_keys: Sequence[tuple[Any, ...]],
     source_id: UUID,
+    dataset_type: str,
     per_record_flags: list[int],
 ) -> tuple[int, int, int, list[QualityIssueSpec]]:
     """Evaluate monotonic UTC timestamps and duplicates independently per logical stream."""
@@ -123,6 +125,7 @@ def _check_stream_monotonic_and_duplicates(
             issues.append(
                 QualityIssueSpec(
                     source_id=source_id,
+                    dataset_type=dataset_type,
                     canonical_symbol=sym,
                     event_ts_utc=ts,
                     event_type="OUT_OF_ORDER",
@@ -141,6 +144,7 @@ def _check_stream_monotonic_and_duplicates(
             issues.append(
                 QualityIssueSpec(
                     source_id=source_id,
+                    dataset_type=dataset_type,
                     canonical_symbol=sym,
                     event_ts_utc=ts,
                     event_type="DUPLICATE",
@@ -165,6 +169,7 @@ def _check_sequence_continuity(
     timestamps: Sequence[datetime],
     sequence_numbers: Sequence[int | None],
     source_id: UUID,
+    dataset_type: str,
     per_record_flags: list[int],
     severity: Literal["ERROR", "CRITICAL"],
     label: str,
@@ -189,6 +194,7 @@ def _check_sequence_continuity(
             issues.append(
                 QualityIssueSpec(
                     source_id=source_id,
+                    dataset_type=dataset_type,
                     canonical_symbol=sym,
                     event_ts_utc=ts,
                     event_type="SEQ_GAP",
@@ -217,6 +223,7 @@ def run_ohlcv_qa(records: Sequence[OHLCVRecord], source_id: UUID) -> DataQuality
         timestamps=timestamps,
         dedup_keys=keys,
         source_id=source_id,
+        dataset_type="ohlcv_bars",
         per_record_flags=per_record_flags,
     )
     return DataQualityReport(
@@ -230,7 +237,10 @@ def run_ohlcv_qa(records: Sequence[OHLCVRecord], source_id: UUID) -> DataQuality
 
 
 def run_option_chain_qa(
-    records: Sequence[OptionChainSnapshotRecord], source_id: UUID
+    records: Sequence[OptionChainSnapshotRecord],
+    source_id: UUID,
+    *,
+    dataset_type: str = "option_chain_snapshots",
 ) -> DataQualityReport:
     """Validate stream-isolated monotonic UTC, duplicates, and crossed bid/ask on option chains."""
     per_record_flags = [0 for _ in records]
@@ -244,6 +254,7 @@ def run_option_chain_qa(
         timestamps=timestamps,
         dedup_keys=keys,
         source_id=source_id,
+        dataset_type=dataset_type,
         per_record_flags=per_record_flags,
     )
     crossed = 0
@@ -256,6 +267,7 @@ def run_option_chain_qa(
             issues.append(
                 QualityIssueSpec(
                     source_id=source_id,
+                    dataset_type=dataset_type,
                     canonical_symbol=r.canonical_symbol,
                     event_ts_utc=r.ts_exchange_utc,
                     event_type="CROSSED_BOOK",
@@ -293,6 +305,7 @@ def run_trade_qa(records: Sequence[TickTradeRecord], source_id: UUID) -> DataQua
         timestamps=timestamps,
         dedup_keys=keys,
         source_id=source_id,
+        dataset_type="tick_trades",
         per_record_flags=per_record_flags,
     )
     seq_gaps, seq_mask, seq_issues = _check_sequence_continuity(
@@ -301,6 +314,7 @@ def run_trade_qa(records: Sequence[TickTradeRecord], source_id: UUID) -> DataQua
         timestamps=timestamps,
         sequence_numbers=[r.exchange_seq_id for r in records],
         source_id=source_id,
+        dataset_type="tick_trades",
         per_record_flags=per_record_flags,
         severity="ERROR",
         label="Trade",
@@ -334,6 +348,7 @@ def run_bbo_qa(
         timestamps=timestamps,
         dedup_keys=keys,
         source_id=source_id,
+        dataset_type="bbo_quotes",
         per_record_flags=per_record_flags,
     )
     crossed = 0
@@ -348,6 +363,7 @@ def run_bbo_qa(
             issues.append(
                 QualityIssueSpec(
                     source_id=source_id,
+                    dataset_type="bbo_quotes",
                     canonical_symbol=r.canonical_symbol,
                     event_ts_utc=r.ts_exchange_utc,
                     event_type="CROSSED_BOOK",
@@ -369,6 +385,7 @@ def run_bbo_qa(
                 issues.append(
                     QualityIssueSpec(
                         source_id=source_id,
+                        dataset_type="bbo_quotes",
                         canonical_symbol=r.canonical_symbol,
                         event_ts_utc=r.ts_exchange_utc,
                         event_type="STALE_QUOTE",
@@ -409,6 +426,7 @@ def run_l2_qa(
         timestamps=timestamps,
         dedup_keys=keys,
         source_id=source_id,
+        dataset_type="l2_orderbook_snapshots",
         per_record_flags=per_record_flags,
     )
     crossed = 0
@@ -423,6 +441,7 @@ def run_l2_qa(
             issues.append(
                 QualityIssueSpec(
                     source_id=source_id,
+                    dataset_type="l2_orderbook_snapshots",
                     canonical_symbol=r.canonical_symbol,
                     event_ts_utc=r.ts_exchange_utc,
                     event_type="CROSSED_BOOK",
@@ -445,6 +464,7 @@ def run_l2_qa(
                 issues.append(
                     QualityIssueSpec(
                         source_id=source_id,
+                        dataset_type="l2_orderbook_snapshots",
                         canonical_symbol=r.canonical_symbol,
                         event_ts_utc=r.ts_exchange_utc,
                         event_type="STALE_QUOTE",
@@ -483,6 +503,7 @@ def run_l3_qa(records: Sequence[L3OrderEventRecord], source_id: UUID) -> DataQua
         timestamps=timestamps,
         dedup_keys=keys,
         source_id=source_id,
+        dataset_type="l3_orderbook_events",
         per_record_flags=per_record_flags,
     )
     seq_gaps, seq_mask, seq_issues = _check_sequence_continuity(
@@ -491,6 +512,7 @@ def run_l3_qa(records: Sequence[L3OrderEventRecord], source_id: UUID) -> DataQua
         timestamps=timestamps,
         sequence_numbers=[r.sequence_number for r in records],
         source_id=source_id,
+        dataset_type="l3_orderbook_events",
         per_record_flags=per_record_flags,
         severity="CRITICAL",
         label="L3 MBO",

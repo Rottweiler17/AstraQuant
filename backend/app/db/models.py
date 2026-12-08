@@ -196,6 +196,10 @@ class DataCapabilityProfileModel(Base):
     depth_levels: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     snapshot_cadence_ms: Mapped[int | None] = mapped_column(Integer, nullable=True)
     order_event_stream_avail: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    option_chain_available: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    supported_option_chain_cadences_sec: Mapped[list[int]] = mapped_column(
+        JSON_VARIANT, nullable=False, default=list
+    )
     historical_depth_available: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
     historical_trade_available: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
     effective_from: Mapped[date] = mapped_column(Date, nullable=False)
@@ -288,6 +292,7 @@ class DataQualityEventModel(Base):
     instrument_id: Mapped[uuid.UUID | None] = mapped_column(
         Uuid, ForeignKey("instruments.instrument_id"), nullable=True
     )
+    dataset_type: Mapped[str | None] = mapped_column(Text, nullable=True)
     canonical_symbol: Mapped[str | None] = mapped_column(Text, nullable=True)
     event_ts_utc: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
     event_type: Mapped[str] = mapped_column(Text, nullable=False)

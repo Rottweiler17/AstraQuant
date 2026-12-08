@@ -113,6 +113,8 @@ CREATE TABLE data_capability_profiles (
     depth_levels                INTEGER NOT NULL DEFAULT 0,
     snapshot_cadence_ms         INTEGER,           -- NULL if event-driven or N/A
     order_event_stream_avail    BOOLEAN NOT NULL DEFAULT FALSE, -- TRUE only for verified L3 MBO
+    option_chain_available      BOOLEAN NOT NULL DEFAULT FALSE,
+    supported_option_chain_cadences_sec JSONB NOT NULL DEFAULT '[]'::JSONB,
     historical_depth_available  BOOLEAN NOT NULL DEFAULT FALSE,
     historical_trade_available  BOOLEAN NOT NULL DEFAULT FALSE,
     effective_from              DATE NOT NULL,
@@ -154,6 +156,7 @@ CREATE TABLE data_quality_events (
     quality_event_id    UUID PRIMARY KEY,
     source_id           UUID NOT NULL REFERENCES data_sources(source_id),
     instrument_id       UUID REFERENCES instruments(instrument_id),
+    dataset_type        TEXT,
     canonical_symbol    TEXT,
     event_ts_utc        TIMESTAMPTZ NOT NULL,
     event_type          TEXT NOT NULL,             -- 'SEQ_GAP', 'STALE_QUOTE', 'CROSSED_BOOK', 'MISSING_BARS', 'DISCONNECT'

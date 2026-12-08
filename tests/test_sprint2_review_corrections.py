@@ -364,10 +364,13 @@ def test_sequence_gap_invalidates_l3_until_explicit_resync(
 
     # Explicit resynchronization -> restores L3 while preserving original SEQ_GAP + recovery history
     resync_ts = t0 + timedelta(seconds=2)
+    from backend.app.storage import DatasetType
+
     with Session(engine) as session:
         resolved_count = record_stream_resynchronization(
             session,
             source_id=src_id,
+            dataset_type=DatasetType.L3_ORDERBOOK_EVENTS,
             canonical_symbol=sym,
             resync_ts_utc=resync_ts,
             resync_ref="SNAP-RESYNC-001",
@@ -679,6 +682,8 @@ def test_file_adapter_rejects_unsupported_option_contract_type(tmp_path: Path) -
         venue="NSE",
         segment="NFO",
         capability_tier=CapabilityTier.OHLCV,
+        option_chain_available=True,
+        supported_option_chain_cadences_sec=(60,),
         effective_from=date(2026, 1, 1),
         entitlement_status=EntitlementVerificationStatus.VERIFIED,
     )

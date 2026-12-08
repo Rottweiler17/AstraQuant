@@ -28,10 +28,11 @@ Every adapter implementing `MarketDataPort` must expose:
 ### Mandatory Fail-Closed & Provenance Rules
 1. **Individual Trade Prints vs. BBO-Only:** `load_trades()` requires `trade_data_available=True` (`L1` trade prints, `L2`, or `L3`). A `BBO`-only `L1` source fails closed with `CapabilityError`.
 2. **L2 Snapshots vs. L3 Order Events:** `load_l2_snapshots()` requires `L2`+ (`depth_levels >= 2`); `load_l3_events()` requires `L3` (`order_event_stream_available=True`).
-3. **Strict Option Contract Validation:** `LocalFileMarketDataAdapter` (`backend/app/ingestion/file_adapter.py`) rejects any `contract_type` not strictly equal to `CE` or `PE`—unknown values are never coerced to `PE`.
-4. **L2 Contract Sanity:** `L2DepthSnapshotRecord` validates `len(bid_prices) == len(bid_qtys) == len(ask_prices) == len(ask_qtys) == depth_levels`, positive prices, non-negative quantities, strictly descending `bid_prices`, and strictly ascending `ask_prices`.
-5. **Path Safety:** `LocalFileMarketDataAdapter` validates all file paths against `allowed_root` to prevent directory traversal.
-6. **Contractual Entitlement Gate:** `IngestionPipeline.ingest_adapter()` validates `ProviderEntitlement.validate_matches_source()`, `approval_status == "APPROVED"`, active `[effective_from, effective_to]` date window, and `permitted_storage == True` before persisting any row to PostgreSQL or Parquet.
+3. **Explicit Option-Chain Capability (`option_chain_available` & `supported_option_chain_cadences_sec`):** Option-chain support is **never inferred** from `OHLCV`/`L1`/`L2`/`L3` tiers. `DataCapabilityProfile.require_option_chain(cadence_sec)` enforces `entitlement_status == "VERIFIED"`, `option_chain_available == True`, and exact `cadence_sec` membership (`60`, `300`, sub-minute `< 60`) before both ingestion (`load_option_chain()`, `IngestionPipeline.ingest_adapter()`) and TimescaleDB/Parquet read APIs (`/api/v1/market-data/option-chain`, `DuckDBQueryEngine`).
+4. **Strict Option Contract Validation:** `LocalFileMarketDataAdapter` (`backend/app/ingestion/file_adapter.py`) rejects any `contract_type` not strictly equal to `CE` or `PE`—unknown values are never coerced to `PE`.
+5. **L2 Contract Sanity:** `L2DepthSnapshotRecord` validates `len(bid_prices) == len(bid_qtys) == len(ask_prices) == len(ask_qtys) == depth_levels`, positive prices, non-negative quantities, strictly descending `bid_prices`, and strictly ascending `ask_prices`.
+6. **Path Safety:** `LocalFileMarketDataAdapter` validates all file paths against `allowed_root` to prevent directory traversal.
+7. **Contractual Entitlement Gate:** `IngestionPipeline.ingest_adapter()` validates `ProviderEntitlement.validate_matches_source()`, `approval_status == "APPROVED"`, active `[effective_from, effective_to]` date window, and `permitted_storage == True` before persisting any row to PostgreSQL or Parquet; read endpoints similarly enforce `permitted_display == True` alongside technical capability verification.
 
 ---
 

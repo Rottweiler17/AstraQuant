@@ -24,16 +24,18 @@ Data-quality checks operate independently per **logical stream** so interleaved 
 
 - `DataQualityReport` outputs both aggregate batch counters (`quality_summary`) and **`per_record_flags: list[int]`**.
 - Quality bitmasks (`DataQualityFlag`: `OUT_OF_ORDER`, `DUPLICATE`, `SEQUENCE_GAP`, `CROSSED_BOOK`, `STALE_QUOTE`) are applied **only to the individual affected records**—clean records in the same batch retain `quality_flags = 0`.
-- Individual issues are persisted to `data_quality_events` with `source_id`, `canonical_symbol`, `event_ts_utc`, `event_type`, `severity`, `description`, and `recovery_status`.
+- Individual issues are persisted to `data_quality_events` with `source_id`, `dataset_type`, `canonical_symbol`, `event_ts_utc`, `event_type`, `severity`, `description`, and `recovery_status`.
 
 ---
 
-## 3. Sequence-Gap Invalidation & Explicit Resynchronization
+## 3. Stream-Scoped Sequence-Gap Invalidation & Explicit Resynchronization
 
-1. **Detection & Persistence:** Any `SEQ_GAP` detected in `L3` or sequenced trade streams persists a `DataQualityEventModel` row with `event_type = 'SEQ_GAP'` and `recovery_status = 'OPEN'`.
-2. **Fail-Closed Capability State:** `/api/v1/data-capabilities` and `/api/v1/market-data/datasets/{source_id}/preview` inspect `data_quality_events` for any `OPEN` `SEQ_GAP`. While present, `has_sequence_gaps = True` invalidates `L3` (and `L2`) book capabilities, returning `UNAVAILABLE` / HTTP `422`.
-3. **No Implicit Recovery:** Ingesting subsequent clean events or batches **never** closes an `OPEN` `SEQ_GAP` or restores `L3` availability.
-4. **Explicit Resynchronization:** Only `record_stream_resynchronization()` (`backend/app/ingestion/pipeline.py`) marks matching `OPEN` `SEQ_GAP` rows `recovery_status = 'RESYNCHRONIZED'` (recording `resolved_ts_utc` and `resync_ref`) while inserting a `RESYNC_COMPLETED` audit row—preserving the complete original QA event and recovery history.
+1. **Detection & Stream Identity Persistence:** Any `SEQ_GAP` detected in `L3` (`l3_orderbook_events`) or sequenced `L1` trade (`tick_trades`) streams persists a `DataQualityEventModel` row with `event_type = 'SEQ_GAP'`, `dataset_type`, `canonical_symbol`, and `recovery_status = 'OPEN'`.
+2. **Stream-Isolated Invalidation:** `/api/v1/data-capabilities` and `/api/v1/market-data/datasets/{source_id}/preview` populate `DataCapabilityProfile.unresolved_gap_streams` per `dataset_type`:
+   - An `OPEN` `l3_orderbook_events` gap invalidates only `L3` features and `l3_orderbook_events` reads.
+   - An `OPEN` `tick_trades` gap invalidates only trade-print features (`FOOTPRINT`, `DELTA_CVD`, `TICK_EXACT_VOLUME_PROFILE`, `LARGE_TRADES`, absorption proxies) and `tick_trades` reads—never invalidating unrelated `L2` depth or `L3` book state.
+3. **No Implicit Recovery:** Ingesting subsequent clean events or batches **never** closes an `OPEN` `SEQ_GAP` or restores affected stream capabilities.
+4. **Stream-Scoped Explicit Resynchronization:** `record_stream_resynchronization(..., source_id, dataset_type, canonical_symbol, resync_ts_utc, resync_ref)` updates only `OPEN` `SEQ_GAP` rows matching the exact `(source_id, dataset_type, canonical_symbol)` stream and appends a `RESYNC_COMPLETED` audit row. Resynchronizing an `L3` stream never clears an `OPEN` `L1` trade gap, and all original QA events + recovery audit records remain intact.
 
 ---
 

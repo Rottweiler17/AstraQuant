@@ -90,6 +90,8 @@ describe("Sprint 2 Research Terminal Panels", () => {
           depth_levels: 1,
           snapshot_cadence_ms: null,
           order_event_stream_available: false,
+          option_chain_available: false,
+          supported_option_chain_cadences_sec: [],
           capability_verification_status: "VERIFIED",
           contractual_approval_status: "APPROVED",
           entitlement_active: true,
@@ -145,6 +147,8 @@ describe("Sprint 2 Research Terminal Panels", () => {
           depth_levels: 20,
           snapshot_cadence_ms: 0,
           order_event_stream_available: true,
+          option_chain_available: true,
+          supported_option_chain_cadences_sec: [60, 300],
           capability_verification_status: "VERIFIED",
           contractual_approval_status: "DENIED",
           entitlement_active: false,
@@ -154,6 +158,12 @@ describe("Sprint 2 Research Terminal Panels", () => {
           redistribution_allowed: false,
           has_unresolved_sequence_gaps: true,
           unresolved_sequence_gap_symbols: ["NSE:FUTURE:NIFTY:2026-12-31"],
+          unresolved_sequence_gap_streams: [
+            {
+              dataset_type: "l3_orderbook_events",
+              canonical_symbol: "NSE:FUTURE:NIFTY:2026-12-31",
+            },
+          ],
           effective_from: "2026-01-01",
           features: [
             {
@@ -174,7 +184,9 @@ describe("Sprint 2 Research Terminal Panels", () => {
     });
     expect(screen.getByText("Capability Verification: VERIFIED")).toBeInTheDocument();
     expect(screen.getByText("Contractual Approval: DENIED (INACTIVE)")).toBeInTheDocument();
+    expect(screen.getByText(/Option Chain: Yes \(60s, 300s\)/)).toBeInTheDocument();
     expect(screen.getByText(/UNRESOLVED SEQUENCE GAP/)).toBeInTheDocument();
+    expect(screen.getByText(/l3_orderbook_events/)).toBeInTheDocument();
     expect(screen.getByText(/NSE:FUTURE:NIFTY:2026-12-31/)).toBeInTheDocument();
   });
 

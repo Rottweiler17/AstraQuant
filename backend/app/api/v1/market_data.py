@@ -121,17 +121,68 @@ def _require_source_display_entitlement(
     return entitlement
 
 
-def _has_open_sequence_gaps(db: Session, source_id: UUID) -> bool:
-    open_gap = db.execute(
-        select(DataQualityEventModel.quality_event_id)
-        .where(
-            DataQualityEventModel.source_id == source_id,
-            DataQualityEventModel.event_type == "SEQ_GAP",
-            DataQualityEventModel.recovery_status == "OPEN",
+def _open_sequence_gap_streams(db: Session, source_id: UUID) -> tuple[str, ...]:
+    gap_rows = (
+        db.execute(
+            select(DataQualityEventModel.dataset_type).where(
+                DataQualityEventModel.source_id == source_id,
+                DataQualityEventModel.event_type == "SEQ_GAP",
+                DataQualityEventModel.recovery_status == "OPEN",
+            )
         )
-        .limit(1)
+        .scalars()
+        .all()
+    )
+    return tuple(sorted({ds or "<STREAM_UNSPECIFIED>" for ds in gap_rows}))
+
+
+def _build_domain_profile(
+    prof_row: DataCapabilityProfileModel, gap_streams: tuple[str, ...]
+) -> DataCapabilityProfile:
+    return DataCapabilityProfile(
+        profile_id=prof_row.profile_id,
+        source_id=prof_row.source_id,
+        venue=prof_row.venue,
+        segment=prof_row.segment,
+        instrument_id=prof_row.instrument_id,
+        capability_tier=CapabilityTier(prof_row.capability_tier),
+        trade_data_available=prof_row.trade_data_available,
+        bbo_quotes_available=prof_row.bbo_quotes_available,
+        aggressor_side_available=prof_row.aggressor_side_available,
+        depth_levels=prof_row.depth_levels,
+        snapshot_cadence_ms=prof_row.snapshot_cadence_ms,
+        order_event_stream_available=prof_row.order_event_stream_avail,
+        option_chain_available=prof_row.option_chain_available,
+        supported_option_chain_cadences_sec=tuple(
+            int(c) for c in (prof_row.supported_option_chain_cadences_sec or [])
+        ),
+        historical_depth_available=prof_row.historical_depth_available,
+        historical_trade_available=prof_row.historical_trade_available,
+        has_sequence_gaps=bool(gap_streams),
+        unresolved_gap_streams=gap_streams,
+        effective_from=prof_row.effective_from,
+        effective_to=prof_row.effective_to,
+        entitlement_status=EntitlementVerificationStatus(prof_row.entitlement_status),
+    )
+
+
+def _require_option_chain_read_access(
+    db: Session, source_id: UUID, cadence_sec: int, as_of: date
+) -> DataCapabilityProfile:
+    prof_row = db.execute(
+        select(DataCapabilityProfileModel).where(
+            DataCapabilityProfileModel.source_id == source_id
+        )
     ).scalar_one_or_none()
-    return open_gap is not None
+    if prof_row is None:
+        raise CapabilityError(
+            f"No DataCapabilityProfile registered for source '{source_id}'",
+            code="CAPABILITY_PROFILE_MISSING",
+        )
+    profile = _build_domain_profile(prof_row, _open_sequence_gap_streams(db, source_id))
+    profile.require_option_chain(cadence_sec=cadence_sec)
+    _require_source_display_entitlement(db, source_id, as_of)
+    return profile
 
 
 @router.get("/ohlcv", response_model=list[OhlcvBarView])
@@ -196,17 +247,23 @@ def query_option_chain(
     source_id: Annotated[UUID | None, Query()] = None,
     limit: Annotated[int, Query(ge=1, le=500)] = 100,
 ) -> list[OptionChainRowView]:
-    """Query option-chain snapshots after enforcing contractual display entitlements."""
+    """Query option-chain snapshots after capability & display entitlement checks."""
     today = datetime.now(UTC).date()
+    source_profile: DataCapabilityProfile | None = None
     if source_id is not None:
-        _require_source_display_entitlement(db, source_id, today)
+        source_profile = _require_option_chain_read_access(db, source_id, cadence_sec, today)
 
     if cadence_sec < 60:
         sources_map = {
             str(s.source_id): s for s in db.execute(select(DataSourceModel)).scalars().all()
         }
         duck = DuckDBQueryEngine(ParquetArchiveStore(settings.parquet_root_dir))
-        pq_rows = duck.query_option_chain_subminute(cadence_sec=cadence_sec, limit=limit)
+        pq_rows = duck.query_option_chain_subminute(
+            cadence_sec=cadence_sec,
+            source_id=source_id,
+            profile=source_profile,
+            limit=limit,
+        )
         checked_sources: set[UUID] = set()
         results: list[OptionChainRowView] = []
         for r in pq_rows:
@@ -216,7 +273,7 @@ def query_option_chain(
             if contract_type and r["contract_type"] != contract_type.upper():
                 continue
             if row_src_id not in checked_sources:
-                _require_source_display_entitlement(db, row_src_id, today)
+                _require_option_chain_read_access(db, row_src_id, cadence_sec, today)
                 checked_sources.add(row_src_id)
             src = sources_map.get(str(row_src_id))
             ts_ex = datetime.fromtimestamp(int(r["ts_exchange_ns"]) / 1_000_000_000, tz=UTC)
@@ -270,7 +327,7 @@ def query_option_chain(
     checked_db_sources: set[UUID] = set()
     for row, _inst, _src in db_rows:
         if row.source_id not in checked_db_sources:
-            _require_source_display_entitlement(db, row.source_id, today)
+            _require_option_chain_read_access(db, row.source_id, cadence_sec, today)
             checked_db_sources.add(row.source_id)
 
     return [
@@ -321,27 +378,8 @@ def preview_parquet_dataset(
     _require_source_display_entitlement(db, source_id, today)
 
     source, prof_row = row
-    has_gaps = _has_open_sequence_gaps(db, source_id)
-    profile = DataCapabilityProfile(
-        profile_id=prof_row.profile_id,
-        source_id=prof_row.source_id,
-        venue=prof_row.venue,
-        segment=prof_row.segment,
-        instrument_id=prof_row.instrument_id,
-        capability_tier=CapabilityTier(prof_row.capability_tier),
-        trade_data_available=prof_row.trade_data_available,
-        bbo_quotes_available=prof_row.bbo_quotes_available,
-        aggressor_side_available=prof_row.aggressor_side_available,
-        depth_levels=prof_row.depth_levels,
-        snapshot_cadence_ms=prof_row.snapshot_cadence_ms,
-        order_event_stream_available=prof_row.order_event_stream_avail,
-        historical_depth_available=prof_row.historical_depth_available,
-        historical_trade_available=prof_row.historical_trade_available,
-        has_sequence_gaps=has_gaps,
-        effective_from=prof_row.effective_from,
-        effective_to=prof_row.effective_to,
-        entitlement_status=EntitlementVerificationStatus(prof_row.entitlement_status),
-    )
+    gap_streams = _open_sequence_gap_streams(db, source_id)
+    profile = _build_domain_profile(prof_row, gap_streams)
 
     duck = DuckDBQueryEngine(ParquetArchiveStore(settings.parquet_root_dir))
     rows = duck.query_dataset_preview(

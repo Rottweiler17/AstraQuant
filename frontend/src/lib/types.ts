@@ -44,6 +44,7 @@ export interface QualityEventView {
   source_id: string;
   provider_name: string;
   is_synthetic: boolean;
+  dataset_type?: string | null;
   canonical_symbol?: string | null;
   event_ts_utc: string;
   event_type: string;
@@ -95,6 +96,8 @@ export interface SourceCapabilityCoverageView {
   depth_levels: number;
   snapshot_cadence_ms: number | null;
   order_event_stream_available: boolean;
+  option_chain_available: boolean;
+  supported_option_chain_cadences_sec: number[];
   capability_verification_status: string;
   contractual_approval_status: string;
   entitlement_active: boolean;
@@ -104,6 +107,10 @@ export interface SourceCapabilityCoverageView {
   redistribution_allowed: boolean;
   has_unresolved_sequence_gaps: boolean;
   unresolved_sequence_gap_symbols: string[];
+  unresolved_sequence_gap_streams?: Array<{
+    dataset_type: string;
+    canonical_symbol: string;
+  }>;
   effective_from: string;
   features: FeatureSupportStatusView[];
 }

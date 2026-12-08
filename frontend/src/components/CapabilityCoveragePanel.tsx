@@ -91,6 +91,12 @@ export function CapabilityCoveragePanel() {
                   <span>Aggressor: {src.aggressor_classification_mode}</span>
                   <span>Depth Levels: {src.depth_levels}</span>
                   <span>L3 Events: {src.order_event_stream_available ? "Yes" : "No"}</span>
+                  <span>
+                    Option Chain:{" "}
+                    {src.option_chain_available
+                      ? `Yes (${src.supported_option_chain_cadences_sec.map((c) => `${c}s`).join(", ")})`
+                      : "UNAVAILABLE"}
+                  </span>
                   <span className="text-cyan-300">
                     Capability Verification: {src.capability_verification_status}
                   </span>
@@ -111,8 +117,13 @@ export function CapabilityCoveragePanel() {
 
               {src.has_unresolved_sequence_gaps ? (
                 <div className="mb-3 rounded border border-rose-700 bg-rose-950/70 px-3 py-2 text-xs text-rose-200">
-                  UNRESOLVED SEQUENCE GAP: Book state invalidated until explicit resynchronization
-                  for: {src.unresolved_sequence_gap_symbols.join(", ")}
+                  UNRESOLVED SEQUENCE GAP: Stream invalidated until explicit resynchronization for:{" "}
+                  {src.unresolved_sequence_gap_streams &&
+                  src.unresolved_sequence_gap_streams.length > 0
+                    ? src.unresolved_sequence_gap_streams
+                        .map((s) => `${s.dataset_type} (${s.canonical_symbol})`)
+                        .join(", ")
+                    : src.unresolved_sequence_gap_symbols.join(", ")}
                 </div>
               ) : null}
 

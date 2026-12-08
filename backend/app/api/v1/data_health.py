@@ -47,6 +47,7 @@ class QualityEventView(BaseModel):
     source_id: str
     provider_name: str
     is_synthetic: bool
+    dataset_type: str | None = None
     canonical_symbol: str | None
     event_ts_utc: datetime
     event_type: str
@@ -133,6 +134,7 @@ def get_data_health(
             source_id=str(q.source_id),
             provider_name=s.provider_name,
             is_synthetic=s.is_synthetic,
+            dataset_type=q.dataset_type,
             canonical_symbol=q.canonical_symbol,
             event_ts_utc=q.event_ts_utc,
             event_type=q.event_type,

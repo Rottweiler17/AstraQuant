@@ -39,6 +39,7 @@ class FeatureCapability(StrEnum):
     L3_QUEUE_ANALYSIS = "L3_QUEUE_ANALYSIS"
     L3_ORDER_EVENT_REPLAY = "L3_ORDER_EVENT_REPLAY"
     EVENT_DERIVED_HEATMAP = "EVENT_DERIVED_HEATMAP"
+    OPTION_CHAIN_SNAPSHOTS = "OPTION_CHAIN_SNAPSHOTS"
 
 
 _FEATURE_MIN_TIER: dict[FeatureCapability, CapabilityTier] = {
@@ -56,6 +57,7 @@ _FEATURE_MIN_TIER: dict[FeatureCapability, CapabilityTier] = {
     FeatureCapability.L3_QUEUE_ANALYSIS: CapabilityTier.L3,
     FeatureCapability.L3_ORDER_EVENT_REPLAY: CapabilityTier.L3,
     FeatureCapability.EVENT_DERIVED_HEATMAP: CapabilityTier.L3,
+    FeatureCapability.OPTION_CHAIN_SNAPSHOTS: CapabilityTier.OHLCV,
 }
 
 _TRADE_PRINT_FEATURES = frozenset(
@@ -104,9 +106,12 @@ class DataCapabilityProfile(BaseModel):
     depth_levels: int = Field(default=0, ge=0)
     snapshot_cadence_ms: int | None = Field(default=None, ge=0)
     order_event_stream_available: bool = False
+    option_chain_available: bool = False
+    supported_option_chain_cadences_sec: tuple[int, ...] = ()
     historical_depth_available: bool = False
     historical_trade_available: bool = False
     has_sequence_gaps: bool = False
+    unresolved_gap_streams: tuple[str, ...] = ()
     effective_from: date
     effective_to: date | None = None
     entitlement_status: EntitlementVerificationStatus = (
@@ -115,9 +120,22 @@ class DataCapabilityProfile(BaseModel):
 
     @model_validator(mode="after")
     def validate_tier_consistency(self) -> "DataCapabilityProfile":
-        """Prevent contradictory capability declarations across tiers."""
+        """Prevent contradictory capability declarations across tiers and option-chain cadences."""
         if self.effective_to is not None and self.effective_to < self.effective_from:
             raise ValueError("effective_to cannot be earlier than effective_from")
+
+        if any(c <= 0 for c in self.supported_option_chain_cadences_sec):
+            raise ValueError("supported_option_chain_cadences_sec values must be > 0")
+        normalized_cadences = tuple(sorted(set(self.supported_option_chain_cadences_sec)))
+        object.__setattr__(self, "supported_option_chain_cadences_sec", normalized_cadences)
+        if self.option_chain_available and not normalized_cadences:
+            raise ValueError(
+                "option_chain_available=True requires non-empty supported_option_chain_cadences_sec"
+            )
+        if not self.option_chain_available and normalized_cadences:
+            raise ValueError(
+                "supported_option_chain_cadences_sec requires option_chain_available=True"
+            )
 
         if self.capability_tier == CapabilityTier.OHLCV and (
             self.trade_data_available
@@ -160,6 +178,50 @@ class DataCapabilityProfile(BaseModel):
             return "UNAVAILABLE"
         return "OBSERVED" if self.aggressor_side_available else "INFERRED"
 
+    def _effective_gap_streams(self) -> set[str]:
+        if self.unresolved_gap_streams:
+            return set(self.unresolved_gap_streams)
+        if self.has_sequence_gaps:
+            return {"l2_orderbook_snapshots", "l3_orderbook_events"}
+        return set()
+
+    def supports_option_chain(self, cadence_sec: int | None = None) -> tuple[bool, str | None]:
+        """Validate explicit option-chain capability without inferring from tier."""
+        if self.entitlement_status != EntitlementVerificationStatus.VERIFIED:
+            return (
+                False,
+                f"DataCapabilityProfile entitlement_status is '{self.entitlement_status.value}', "
+                "must be 'VERIFIED'",
+            )
+        if not self.option_chain_available:
+            return False, "Option-chain snapshot capability is not verified for this data source"
+        if cadence_sec is not None and cadence_sec not in self.supported_option_chain_cadences_sec:
+            return (
+                False,
+                f"Option-chain cadence {cadence_sec}s is unsupported by source profile "
+                f"(supported={list(self.supported_option_chain_cadences_sec)})",
+            )
+        return True, None
+
+    def require_option_chain(self, cadence_sec: int | None = None) -> None:
+        """Fail closed unless explicit option-chain capability (and cadence) is VERIFIED."""
+        ok, reason = self.supports_option_chain(cadence_sec=cadence_sec)
+        if not ok:
+            raise CapabilityError(
+                reason or "Option-chain snapshot capability unsupported",
+                feature=FeatureCapability.OPTION_CHAIN_SNAPSHOTS.value,
+                required_tier=self.capability_tier.value,
+                actual_tier=self.capability_tier.value,
+                details={
+                    "entitlement_status": self.entitlement_status.value,
+                    "option_chain_available": self.option_chain_available,
+                    "supported_option_chain_cadences_sec": list(
+                        self.supported_option_chain_cadences_sec
+                    ),
+                    "requested_cadence_sec": cadence_sec,
+                },
+            )
+
     def supports(
         self, feature: FeatureCapability, *, require_historical: bool = False
     ) -> tuple[bool, str | None]:
@@ -171,6 +233,9 @@ class DataCapabilityProfile(BaseModel):
                 "must be 'VERIFIED'",
             )
 
+        if feature == FeatureCapability.OPTION_CHAIN_SNAPSHOTS:
+            return self.supports_option_chain()
+
         required_tier = _FEATURE_MIN_TIER[feature]
         if _TIER_RANK[self.capability_tier] < _TIER_RANK[required_tier]:
             return (
@@ -178,6 +243,8 @@ class DataCapabilityProfile(BaseModel):
                 f"Feature '{feature.value}' requires tier '{required_tier.value}', "
                 f"but dataset tier is '{self.capability_tier.value}'",
             )
+
+        gap_streams = self._effective_gap_streams()
 
         if feature == FeatureCapability.SPREAD_QUOTE_MONITORING and not self.bbo_quotes_available:
             return False, "BBO quotes are required for spread/quote monitoring"
@@ -191,23 +258,29 @@ class DataCapabilityProfile(BaseModel):
                 )
             if require_historical and not self.historical_trade_available:
                 return False, f"Feature '{feature.value}' requires historical trade data coverage"
+            if "tick_trades" in gap_streams or "<STREAM_UNSPECIFIED>" in gap_streams:
+                return (
+                    False,
+                    "L1 trade-print stream invalidated by unresolved sequence gap until explicit "
+                    "resynchronization",
+                )
 
         if feature in _L2_DEPTH_FEATURES:
             if self.depth_levels < 2:
                 return False, f"Feature '{feature.value}' requires L2 multi-level depth snapshots"
             if require_historical and not self.historical_depth_available:
                 return False, f"Feature '{feature.value}' requires historical depth data coverage"
-            if self.has_sequence_gaps:
+            if "l2_orderbook_snapshots" in gap_streams or "<STREAM_UNSPECIFIED>" in gap_streams:
                 return (
                     False,
-                    "Book state invalidated by unresolved sequence gap until explicit "
+                    "L2 depth book state invalidated by unresolved sequence gap until explicit "
                     "resynchronization",
                 )
 
         if feature in _L3_ORDER_EVENT_FEATURES:
             if not self.order_event_stream_available:
                 return False, f"Feature '{feature.value}' requires sequenced L3 MBO order events"
-            if self.has_sequence_gaps:
+            if "l3_orderbook_events" in gap_streams or "<STREAM_UNSPECIFIED>" in gap_streams:
                 return (
                     False,
                     "L3 order-book state invalidated by unresolved sequence gap until explicit "
@@ -231,7 +304,12 @@ class DataCapabilityProfile(BaseModel):
                     "bbo_quotes_available": self.bbo_quotes_available,
                     "depth_levels": self.depth_levels,
                     "order_event_stream_available": self.order_event_stream_available,
+                    "option_chain_available": self.option_chain_available,
+                    "supported_option_chain_cadences_sec": list(
+                        self.supported_option_chain_cadences_sec
+                    ),
                     "has_sequence_gaps": self.has_sequence_gaps,
+                    "unresolved_gap_streams": list(self.unresolved_gap_streams),
                 },
             )
 

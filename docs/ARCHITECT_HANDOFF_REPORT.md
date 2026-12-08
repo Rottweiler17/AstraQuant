@@ -6,59 +6,55 @@ This document maintains a structured, copy-paste-ready engineering status report
 
 ---
 
-## Latest Report — Sprint 2: Review Corrections Implemented & Verified
+## Latest Report — Sprint 2: Final Principal Architect Review Corrections Implemented & Verified
 
 ```markdown
-# AstraQuant — Sprint 2 Principal Architect Review Correction Report
-Date: 2026-12-08 | Phase: Sprint 2 (Review Corrections Completed & Verified) | Status: STOPPED FOR SPRINT 2 SIGN-OFF & SPRINT 3 AUTHORIZATION
+# AstraQuant — Sprint 2 Final Principal Architect Correction Report
+Date: 2026-12-08 | Phase: Sprint 2 (Final Review Corrections Completed & Verified) | Status: STOPPED FOR SPRINT 2 SIGN-OFF & SPRINT 3 AUTHORIZATION
 
 ## 1. Corrections Implemented (Strictly Within Sprint 2 Scope)
-All Principal Architect review findings have been resolved and verified:
-1. **Provider Entitlement Enforcement (CRITICAL):**
-   - `backend/app/domain/capabilities.py`: Separated contractual `ProviderEntitlement` guards (`validate_matches_source`, `require_active_approved`, `require_storage_allowed`, `require_display_allowed`, `require_simulation_allowed`) from capability verification (`DataCapabilityProfile`). Denied, pending, expired, or mismatched `source_id` entitlements fail closed with `CapabilityError` (HTTP `422`).
-   - `backend/app/ingestion/pipeline.py` & `backend/app/api/v1/market_data.py`: `ingest_adapter()` enforces `require_storage_allowed()`; `/api/v1/market-data/*` read endpoints enforce `require_display_allowed()`.
-   - `backend/app/api/v1/capabilities.py` & Frontend UI: `/api/v1/data-capabilities` exposes `capability_verification_status` and `contractual_approval_status` distinctly, rendered as separate columns in `CapabilityCoveragePanel.tsx`.
-2. **Sequence-Gap Book Invalidation & Explicit Recovery (CRITICAL):**
-   - `backend/app/ingestion/qa.py`, `backend/app/ingestion/pipeline.py`, `backend/app/db/models.py`, & Alembic `20261208_0003`: Persistent `SEQ_GAP` events (`recovery_status = "OPEN"`, `canonical_symbol`, `resolved_ts_utc`, `resync_ref`) keep affected `L3` (and `L2`) capabilities blocked/unavailable until an explicit `IngestionPipeline.record_stream_resynchronization()` call records recovery—clean subsequent batches do not auto-clear open gaps, and original gap history is preserved.
-   - `CapabilityCoveragePanel.tsx` renders unresolved sequence-gap warning banners from `has_unresolved_sequence_gaps`.
-3. **Parquet Batch Integrity & Immutability (HIGH PRIORITY):**
-   - `backend/app/core/exceptions.py`, `backend/app/storage/parquet_store.py`, `backend/app/ingestion/pipeline.py`: Multi-date Hive partitioning (`year=/month=/day=`) tracks every partition file (`file_manifest`) with per-file SHA-256 and deterministic sorted-manifest aggregate SHA-256 plus total `row_count`.
-   - Atomic staging writes prevent overwriting existing Parquet partitions or DB batches with conflicting payloads (`ImmutableBatchConflictError`), while identical retries with matching SHA-256 remain idempotent.
-4. **Data-Quality Stream Isolation & Strict Contract Validation:**
-   - `backend/app/ingestion/qa.py`: Separated monotonic UTC / duplicate checks per `(dataset_type, canonical_symbol)` stream from sequence-gap checks; isolated `per_record_flags` so clean streams/records remain unflagged (`0`).
-   - `backend/app/ingestion/file_adapter.py`: Rejects unsupported option `contract_type` values rather than coercing unknown strings to `"PE"`.
-   - `backend/app/domain/market_data.py`: Enforces `len == depth_levels`, positive prices, non-negative quantities, strictly descending `bid_prices`, and strictly ascending `ask_prices` on `L2DepthSnapshotRecord`.
-5. **Documentation & Architecture Specifications:**
-   - Added: `docs/MARKET_DATA_PORT_SPECIFICATION.md`, `docs/DATA_QUALITY_SPECIFICATION.md`, `docs/PARQUET_DUCKDB_STORAGE.md`, `docs/FRONTEND_ARCHITECTURE.md`, `docs/SPRINT2_ACCEPTANCE_REPORT.md`.
-   - Updated: `README.md`, `TASKS.md`, `docs/IMPLEMENTATION_ROADMAP.md`, `docs/DATABASE_SCHEMA.md`, `for Zip.md`, and `docs/ARCHITECT_HANDOFF_REPORT.md`.
+All four remaining Principal Architect review findings have been implemented and verified alongside prior Sprint 2 guarantees:
+
+1. **Sequence-Gap Stream Isolation:**
+   - `backend/app/db/models.py`, `backend/app/ingestion/qa.py`, & Alembic `20261208_0004`: Persisted explicit `dataset_type` stream identity alongside `source_id` and `canonical_symbol` on every `DataQualityEventModel` row.
+   - `backend/app/domain/capabilities.py`, `backend/app/api/v1/capabilities.py`, `backend/app/api/v1/market_data.py`, `backend/app/api/v1/data_health.py`: Scoped `unresolved_gap_streams` invalidation per `dataset_type`—an `L1` `tick_trades` gap invalidates only trade-print features/reads (leaving `L2` depth and `L3` book state available), while an `L3` `l3_orderbook_events` gap invalidates only `L3` features/reads.
+   - `backend/app/ingestion/pipeline.py`: Scoped `record_stream_resynchronization()` explicitly by `(source_id, dataset_type, canonical_symbol)` so an `L3` resync never resolves an `L1` trade gap, preserving all original `SEQ_GAP` and `RESYNC_COMPLETED` audit history.
+2. **Explicit Option-Chain Capability:**
+   - `backend/app/domain/capabilities.py`, `backend/app/db/models.py`, & Alembic `20261208_0004`: Added explicit `option_chain_available` and normalized `supported_option_chain_cadences_sec` (`60s` baseline, `300s`, sub-minute `<60s`) plus `FeatureCapability.OPTION_CHAIN_SNAPSHOTS`, `supports_option_chain()`, and `require_option_chain()`—never inferred from `OHLCV`/`L1`/`L2`/`L3` tiers.
+   - `backend/app/ingestion/file_adapter.py`, `fixtures.py`, `pipeline.py`, `backend/app/api/v1/market_data.py`, & `backend/app/storage/duckdb_engine.py`: Enforced explicit capability verification and cadence support before both ingestion (`LocalFileMarketDataAdapter`, `SyntheticMarketDataAdapter`, `IngestionPipeline`) and TimescaleDB/Parquet read paths (`/api/v1/market-data/option-chain`, `/datasets/{source_id}/preview`, `DuckDBQueryEngine`), alongside `ProviderEntitlement.require_display_allowed()`.
+   - Updated `/api/v1/data-capabilities` and `frontend/src/components/CapabilityCoveragePanel.tsx` to render explicit option-chain availability, verified cadences, distinct verification vs. contractual approval statuses, and stream-scoped sequence-gap banners.
+3. **Preserve Authoritative Exchange Event Ordering:**
+   - `backend/app/storage/parquet_store.py` (`_sort_partition_table()`) & `backend/app/storage/duckdb_engine.py`: Preserved `sequence_number ASC` primary ordering for `L3` MBO events and `(exchange_seq_id IS NULL) ASC, exchange_seq_id ASC` primary ordering for sequenced `tick_trades` across Parquet writes and DuckDB previews, never reordering exchange sequence events by `ts_exchange_ns` when timestamp anomalies occur (which remain logged by QA), with documented deterministic ordering and stable retries for unsequenced datasets.
+4. **Atomic Multi-Date Parquet Batches:**
+   - `backend/app/storage/parquet_store.py` (`_write_partitioned_rows()`): Implemented 3-phase multi-date atomic writes—staging and SHA-256 hashing all partitions before preflighting every target file, promoting only after all partition checks pass, preserving identical retry idempotency, never overwriting existing immutable files, and rolling back any newly promoted files plus all staging files on conflict or I/O failure.
+5. **Documentation Updated:**
+   - `docs/MARKET_DATA_PORT_SPECIFICATION.md`, `docs/DATA_QUALITY_SPECIFICATION.md`, `docs/PARQUET_DUCKDB_STORAGE.md`, `docs/DATABASE_SCHEMA.md`, `docs/IMPLEMENTATION_ROADMAP.md`, `docs/SPRINT2_ACCEPTANCE_REPORT.md`, `docs/ARCHITECT_HANDOFF_REPORT.md`, `TASKS.md`, `README.md`, and `for Zip.md`.
 
 ## 2. Verification & Observed Outputs
 - **Backend Automated Suite (post final Python/test edit, `PYTHONDONTWRITEBYTECODE=1`):**
-  - `uv run pytest -q` -> `43 passed, 1 warning in 8.64s` (0 failed, 0 skipped; covers Sprint 1 + Sprint 2 + 8 Sprint 2 review-correction regression suites in `tests/test_sprint2_review_corrections.py`).
+  - `uv run pytest -q` -> `48 passed, 1 warning in 8.57s` (0 failed, 0 skipped; includes `tests/test_sprint2_final_corrections.py` covering all four corrections and `tests/test_virtual_only_isolation.py` `4 passed in 1.90s`).
   - `uv run ruff check .` -> `All checks passed!`
-  - `uv run mypy backend` -> `Success: no issues found in 39 source files`
-  - Python bytecode check (`backend/`, `tests/`) -> `REMAINING_CACHE_COUNT: 0`.
+  - `uv run mypy backend` -> `Success: no issues found in 40 source files`
+  - Python bytecode cleanup (`backend/`, `tests/`) -> `0` leftover `__pycache__` / `.pyc` / `.pyo` files.
 - **Frontend Automated Suite (post final TypeScript edit):**
   - `npm run typecheck` (`tsc --noEmit`) -> Exit 0 (`strict: true`, 0 errors).
   - `npm run lint` (`eslint .`) -> Exit 0 (0 errors, 0 warnings).
   - `npm test` (`vitest run`) -> `Test Files 1 passed (1)`, `Tests 5 passed (5)` in `src/__tests__/components.test.tsx`.
   - `npm run build` (`next build`) -> Exit 0; generated 7 static pages (`/`, `/_not-found`, `/capabilities`, `/data-health`, `/instruments`).
 - **Live PostgreSQL / TimescaleDB Verification (`astraquant_timescaledb`, `timescale/timescaledb:2.20.3-pg16`, port `5433 -> 5432`):**
-  - `uv run alembic upgrade head` -> `Running upgrade 20261207_0002 -> 20261208_0003`; verified `20261208_0003 (head)`.
+  - `uv run alembic upgrade head` -> `Running upgrade 20261208_0003 -> 20261208_0004`; verified `20261208_0004 (head)`.
   - FastAPI `TestClient` against live TimescaleDB:
     - `GET /api/v1/health/ready` -> `200`, `{'status': 'ok', 'dialect': 'postgresql', 'timescaledb_installed': True, 'timescaledb_version': '2.20.3'}`
-    - `GET /api/v1/data-capabilities` -> `200`, 5 synthetic sources with distinct `'VERIFIED'` + `'APPROVED'` statuses and `has_unresolved_sequence_gaps=False`
-    - `GET /api/v1/data-health` -> `200`, `batches=10`, `quality_events=2`
-    - `GET /api/v1/instruments` -> `200`, `7` instruments.
-  - Note: Re-running `seed_synthetic` against pre-existing Sprint 2 v1 batches raised `ImmutableBatchConflictError` as expected because pre-correction batch `checksum_sha256` differed from the new manifest aggregate SHA-256 (fresh DB seeding succeeds cleanly as verified in Pytest).
+    - `GET /api/v1/data-capabilities` -> `200`, 5 synthetic sources (`SYNTHETIC_OHLCV_FIXTURE` with `option_chain_available=True`, cadences `[10, 60, 300]`; L1/L2/L3 fixtures with `option_chain_available=False`)
+    - `GET /api/v1/market-data/option-chain?cadence_sec=60` -> `200` (`6` rows); `?cadence_sec=10` -> `200` (`8` rows); `?cadence_sec=15` -> `422 UNAVAILABLE`
+    - `GET /api/v1/data-health` -> `200` (`10` batches).
 
-## 3. Scope, Non-Execution & Provider Restrictions
-- Zero Sprint 3+ features implemented (no quantitative research calculations, Black-76/IV/Greeks, footprint/volume-profile computation, strategies, ML, or LLM agents).
-- Zero live broker connections, zero execution endpoints, and zero Redis/Kafka/Rust/MLflow infrastructure added.
-- All local workspace market datasets remain explicitly synthetic (`is_synthetic=True`).
+## 3. Scope, Non-Execution & Governance Invariants
+- Sprint 0 and Sprint 1 remain Approved; Sprint 2 awaits Principal Architect sign-off; Sprint 3 has NOT been started and approved roadmap milestones remain intact.
+- Zero live broker integrations, zero order-execution routes or credentials, zero fabricated real market data (all seeded datasets explicitly `is_synthetic=True`), and zero weakened `VIRTUAL_ONLY` safeguards.
 
 ## 4. Requested Next Step
-Review the updated Sprint 2 codebase, documentation, and `D:\Trading\AstraQuant_Sprint2.zip`, issue formal Sprint 2 sign-off, and authorize **Sprint 3**.
+Review the updated Sprint 2 implementation, regression tests, documentation, and `D:\Trading\AstraQuant_Sprint2.zip`, issue Sprint 2 sign-off, and authorize **Sprint 3**.
 ```
 
 ---

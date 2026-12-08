@@ -21,6 +21,8 @@ def _validate_dataset_capability(
         profile.require(FeatureCapability.L2_ORDERBOOK_ANALYTICS)
     elif dataset_type == DatasetType.L3_ORDERBOOK_EVENTS:
         profile.require(FeatureCapability.L3_ORDER_EVENT_REPLAY)
+    elif dataset_type == DatasetType.OPTION_CHAIN_SUBMINUTE:
+        profile.require_option_chain()
 
 
 class DuckDBQueryEngine:
@@ -99,10 +101,20 @@ class DuckDBQueryEngine:
             idx += 1
 
         where_sql = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+        if dataset_type == DatasetType.L3_ORDERBOOK_EVENTS:
+            order_sql = "ORDER BY sequence_number ASC, ts_exchange_ns ASC, ts_receipt_ns ASC"
+        elif dataset_type == DatasetType.TICK_TRADES:
+            order_sql = (
+                "ORDER BY (exchange_seq_id IS NULL) ASC, exchange_seq_id ASC, "
+                "ts_exchange_ns ASC, ts_receipt_ns ASC"
+            )
+        else:
+            order_sql = "ORDER BY ts_exchange_ns ASC, ts_receipt_ns ASC"
+
         params.append(bounded_limit)
         sql = (
             "SELECT * FROM read_parquet($1, hive_partitioning=true) "
-            f"{where_sql} ORDER BY ts_exchange_ns ASC LIMIT ${idx}"
+            f"{where_sql} {order_sql} LIMIT ${idx}"
         )
 
         with duckdb.connect(database=":memory:") as conn:
@@ -158,9 +170,13 @@ class DuckDBQueryEngine:
         *,
         canonical_symbol: str | None = None,
         cadence_sec: int | None = None,
+        source_id: UUID | None = None,
+        profile: DataCapabilityProfile | None = None,
         limit: int = 200,
     ) -> list[dict[str, Any]]:
         """Query sub-minute (< 60s) option chain snapshots from Parquet via DuckDB."""
+        if profile is not None:
+            profile.require_option_chain(cadence_sec=cadence_sec)
         glob_path = self._glob_for(DatasetType.OPTION_CHAIN_SUBMINUTE)
         if glob_path is None:
             return []
@@ -174,6 +190,10 @@ class DuckDBQueryEngine:
         if cadence_sec is not None:
             clauses.append(f"cadence_sec = ${idx}")
             params.append(cadence_sec)
+            idx += 1
+        if source_id is not None:
+            clauses.append(f"source_id = ${idx}")
+            params.append(str(source_id))
             idx += 1
         where_sql = f"WHERE {' AND '.join(clauses)}" if clauses else ""
         bounded_limit = max(1, min(limit, 1000))

@@ -36,10 +36,10 @@
 ## Sprint 2: Vendor-Independent Data Layer, Parquet/DuckDB & Frontend Shell *(Implemented — Pending Sign-Off)*
 - **Depends On:** Sprint 1.
 - **Scope:**
-  - Vendor-independent `MarketDataPort` and deterministic file/Parquet ingestion pipeline (`OHLCV`, `1m` baseline option-chain snapshots with `5m`/sub-minute schema support, and verified `L1`/`L2`/`L3` fixtures) with fail-closed `ProviderEntitlement` checks on storage and read display.
-  - Stream-isolated Data-Quality framework (monotonic UTC timestamps per stream, isolated `per_record_flags`, sequence-gap detection with persistent `L2`/`L3` capability invalidation until explicit resynchronization, crossed/stale book detection, SHA-256 batch checksums).
-  - Immutable Hive-partitioned Parquet storage with multi-day `file_manifest` tracking and parameterized `DuckDB` query layer over synthetic deterministic test fixtures.
-  - Next.js + TypeScript + Tailwind CSS shell displaying Data Health (manifests & recovery status), Capability Coverage (distinct capability verification vs. contractual approval and unresolved gap alerts), and Instrument Master Explorer.
+  - Vendor-independent `MarketDataPort` and deterministic file/Parquet ingestion pipeline (`OHLCV`, `1m` baseline option-chain snapshots with `5m`/sub-minute schema support, and verified `L1`/`L2`/`L3` fixtures) with fail-closed `ProviderEntitlement` checks and explicit `option_chain_available` + `supported_option_chain_cadences_sec` verification (never inferred from tier) on storage and read display.
+  - Stream-isolated Data-Quality framework (monotonic UTC timestamps per stream, isolated `per_record_flags`, persisted `dataset_type` stream identity on sequence-gap detection with stream-scoped `L1`/`L2`/`L3` invalidation until explicit `record_stream_resynchronization`, crossed/stale book detection, SHA-256 batch checksums).
+  - Exchange-sequence-preserving atomic Hive-partitioned Parquet storage (`sequence_number` for `L3`, `exchange_seq_id` for sequenced trades; 3-phase multi-date staging/preflight/rollback) with `file_manifest` tracking and parameterized `DuckDB` query layer over synthetic deterministic test fixtures.
+  - Next.js + TypeScript + Tailwind CSS shell displaying Data Health (manifests & recovery status), Capability Coverage (distinct capability verification vs. contractual approval, option-chain cadences, and stream-scoped unresolved gap alerts), and Instrument Master Explorer.
 
 ---
 

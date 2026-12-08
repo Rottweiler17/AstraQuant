@@ -69,5 +69,5 @@
 
 - **Sprint 0:** Approved (authoritative architecture, specifications, ADRs 001–005, and requirements traceability audit completed).
 - **Sprint 1:** Approved (backend foundation, Pydantic domain contracts, Docker TimescaleDB, Alembic `20261207_0001`, Pytest suite).
-- **Sprint 2:** Implemented with Principal Architect review corrections (`ProviderEntitlement` ingestion/display gating, persistent `SEQ_GAP` capability invalidation & explicit resynchronization, multi-day immutable Parquet manifests, stream-isolated QA, strict `L2`/option validation, Alembic `20261208_0003`, Next.js terminal & Sprint 2 documentation); awaiting Principal Architect sign-off.
+- **Sprint 2:** Implemented with final Principal Architect review corrections (`ProviderEntitlement` ingestion/display gating, explicit `option_chain_available` & cadence verification, stream-scoped `dataset_type` `SEQ_GAP` invalidation & resynchronization, authoritative exchange-sequence Parquet ordering, atomic 3-phase multi-date Parquet batch writes, Alembic `20261208_0004`, Next.js terminal & Sprint 2 documentation); awaiting Principal Architect sign-off.
 - **Sprint 3:** Not authorized.

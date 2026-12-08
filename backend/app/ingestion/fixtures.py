@@ -206,6 +206,11 @@ class SyntheticMarketDataAdapter(MarketDataPort):
         return list(self._ohlcv)
 
     def load_option_chain(self) -> Sequence[OptionChainSnapshotRecord]:
+        if not self._option_chain:
+            return []
+        self._profile.require_option_chain()
+        for record in self._option_chain:
+            self._profile.require_option_chain(cadence_sec=record.cadence_sec)
         return list(self._option_chain)
 
     def load_trades(self) -> Sequence[TickTradeRecord]:
@@ -300,6 +305,8 @@ def build_synthetic_ohlcv_fixture() -> SyntheticMarketDataAdapter:
         venue="NSE",
         segment="NFO",
         capability_tier=CapabilityTier.OHLCV,
+        option_chain_available=True,
+        supported_option_chain_cadences_sec=(10, 60, 300),
         effective_from=date(2026, 1, 1),
         entitlement_status=EntitlementVerificationStatus.VERIFIED,
     )
