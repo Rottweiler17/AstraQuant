@@ -6,7 +6,7 @@ Run the following PowerShell script from the repository root (`D:\Trading\AstraQ
 $ErrorActionPreference = "Stop"
 
 $sourceRoot = (Resolve-Path "D:\Trading\AstraQuant").Path
-$destZip    = "D:\Trading\AstraQuant_Sprint3B_Slice1-2_IR1.zip"
+$destZip    = "D:\Trading\AstraQuant_Sprint3B_Slice1-2_R6.zip"
 $destZipFull = [System.IO.Path]::GetFullPath($destZip)
 
 # Directories excluded at ANY depth (never descended into)
@@ -186,7 +186,20 @@ try {
         "docs/SPRINT3B_API_CONTRACTS.md",
         "docs/SPRINT3B_TEST_STRATEGY.md",
         "docs/ADR/006-sprint3b-rate-benchmark-and-discounting.md",
-        "docs/ADR/007-sprint3b-derivatives-pricing-and-greek-conventions.md"
+        "docs/ADR/007-sprint3b-derivatives-pricing-and-greek-conventions.md",
+        "docs/SPRINT3B_ARCHITECT_REVIEW.md",
+        "docs/ARCHITECT_HANDOFF_REPORT.md",
+        "backend/app/db/migrations/versions/20261215_0012_sprint3b_macro_rates_and_quant_runs.py",
+        "backend/app/domain/quant.py",
+        "backend/app/services/quant/rates.py",
+        "backend/app/services/quant/pricing.py",
+        "backend/app/services/quant/greeks.py",
+        "backend/app/services/quant/iv_solver.py",
+        "backend/app/services/quant/valuation.py",
+        "tests/test_sprint3b_rates_and_migration.py",
+        "tests/test_sprint3b_pricing_greeks_iv.py",
+        "scripts/verify_and_package.cmd",
+        "scripts/sql/pg_fresh_migration_checks.sql"
     )
     foreach ($req in $required) {
         if ($entries -notcontains $req) {

@@ -28,11 +28,21 @@ class RateProvenanceView(BaseModel):
     tenor_mismatch_days: int | None
     is_synthetic_or_manual: bool     # True for USER_EXPLICIT_CONSTANT
     is_research_override: bool       # True only when an UNVERIFIED observation was used via override
-    verification_status: VerificationStatus
+    verification_status: VerificationStatus   # source provenance (independent of maturity suitability)
     source_reference: str
+    contract_days: int               # ceil(T*365) the rate was resolved for; must match the contract
 ```
 
-**Result status taxonomy (implemented `QuantStatus`):** `VALID`, `DEGRADED`, `INVALID_INPUT`, `OUT_OF_BOUNDS`, `NO_CONVERGENCE`, `EXPIRED`, `UNAVAILABLE`. A pricing/Greeks/IV result is `VALID` only when its rate provenance is `VERIFIED`; any UNVERIFIED rate (research override or `USER_EXPLICIT_CONSTANT`) yields `DEGRADED`.
+Every pricing, Greeks and IV result also carries `warnings: list[RateQualityWarning]` (empty only when `VALID`).
+
+**Rate-policy rules:**
+- **Explicit policy per research experiment:** every pricing/IV request names one `RatePolicy` (`RBI_TBILL_91D_LATEST_PUBLISHED`, `FBIL_ON_MIBOR_LATEST_PUBLISHED`, or `USER_EXPLICIT_CONSTANT`). There is **no universal default benchmark** and no fallback chain; a missing, stale, unverified or unlicensed selection fails closed (`422`).
+- **Benchmark-specific term matching:** `RBI_TBILL_91D` is maturity-matched only when `|contract_days − 91| ≤ 7` (one weekly auction cycle); `FBIL_ON_MIBOR` only when `contract_days = 1`. `contract_days = ceil(T·365)`. Anything else is an explicit term proxy (`is_term_proxy = True`, `tenor_mismatch_days` recorded). `USER_EXPLICIT_CONSTANT` has no tenor and is never term-matched. A proxy is never labelled maturity-matched (enforced by a `RateProvenance` validator).
+- **Source provenance ≠ maturity suitability:** `verification_status = VERIFIED` says the observation is a verified published record; `is_term_matched` says its tenor suits the contract. They are independent; both are required for `VALID`.
+- **DEGRADED propagation:** price, Greeks and IV are `VALID` only with a VERIFIED **and** term-matched rate. Otherwise the computed result is kept (never silently discarded) but marked `DEGRADED` with every applicable warning: `UNVERIFIED_RATE_PROVENANCE`, `RESEARCH_OVERRIDE_UNVERIFIED_RATE`, `RATE_TERM_MISMATCH` (and, for IV called with a raw rate and no provenance, `RATE_PROVENANCE_MISSING`). A provenance resolved for a different maturity is rejected (`RATE_CONTRACT_DAYS_MISMATCH`, `INVALID_INPUT`).
+- **No silent interpolation or substitution:** no curve fitting/interpolation between O/N and 91-day points, and no automatic swap of one benchmark for another.
+
+**Result status taxonomy (implemented `QuantStatus`):** `VALID`, `DEGRADED`, `INVALID_INPUT`, `OUT_OF_BOUNDS`, `NO_CONVERGENCE`, `EXPIRED`, `UNAVAILABLE`. A pricing/Greeks/IV result is `VALID` only when its rate provenance is `VERIFIED` **and** term-matched; otherwise `DEGRADED` with `warnings` (`UNVERIFIED_RATE_PROVENANCE`, `RESEARCH_OVERRIDE_UNVERIFIED_RATE`, `RATE_TERM_MISMATCH`, `RATE_PROVENANCE_MISSING`). Greeks carry the same status and warnings as their valuation.
 
 **BSM inputs:** `dividend_yield` is **required** for `model = BSM` (`0.0` allowed; omitted → `INVALID_INPUT`). It must be omitted or `0.0` for `BLACK76`.
 

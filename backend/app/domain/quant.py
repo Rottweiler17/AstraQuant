@@ -63,6 +63,29 @@ BENCHMARK_TENOR_DAYS: dict[RateBenchmarkId, int] = {
     RateBenchmarkId.FBIL_ON_MIBOR: 1,
 }
 
+# Benchmark-specific maturity-suitability tolerance (review IR2). The 91-day T-Bill is auctioned
+# weekly, so +/-7 days of 91 is one auction cycle of the same tenor. O/N MIBOR is a 1-day rate and
+# is maturity-matched only for a 1-day contract. No curve interpolation is ever performed.
+TERM_MATCH_TOLERANCE_DAYS: dict[RateBenchmarkId, int] = {
+    RateBenchmarkId.RBI_TBILL_91D: 7,
+    RateBenchmarkId.FBIL_ON_MIBOR: 0,
+}
+
+
+def is_benchmark_term_matched(benchmark_id: RateBenchmarkId, contract_days: int) -> bool:
+    """True only when the benchmark tenor is maturity-suitable for ``contract_days``."""
+    tenor = BENCHMARK_TENOR_DAYS[benchmark_id]
+    return abs(contract_days - tenor) <= TERM_MATCH_TOLERANCE_DAYS[benchmark_id]
+
+
+class RateQualityWarning(StrEnum):
+    """Explicit reasons a computed result is DEGRADED rather than VALID (reviews IR1, R6)."""
+
+    UNVERIFIED_RATE_PROVENANCE = "UNVERIFIED_RATE_PROVENANCE"
+    RESEARCH_OVERRIDE_UNVERIFIED_RATE = "RESEARCH_OVERRIDE_UNVERIFIED_RATE"
+    RATE_TERM_MISMATCH = "RATE_TERM_MISMATCH"
+    RATE_PROVENANCE_MISSING = "RATE_PROVENANCE_MISSING"
+
 
 class RatePolicy(StrEnum):
     """Explicit, caller-selected rate policies. There is no implicit default fallback chain."""
@@ -166,7 +189,13 @@ class MacroRateObservation(BaseModel):
 
 
 class RateProvenance(BaseModel):
-    """Auditable provenance attached to every discounted quantitative result."""
+    """Auditable provenance attached to every discounted quantitative result.
+
+    Two independent qualities are recorded and must not be conflated:
+    - *source provenance*: ``verification_status`` (VERIFIED published record or not);
+    - *maturity suitability*: ``is_term_matched`` for ``contract_days`` (benchmark-specific).
+    A result is VALID only when both hold; otherwise it is DEGRADED with explicit warnings.
+    """
 
     model_config = ConfigDict(frozen=True, extra="forbid")
 
@@ -188,11 +217,47 @@ class RateProvenance(BaseModel):
     is_research_override: bool = False
     verification_status: VerificationStatus
     source_reference: str
+    contract_days: int = Field(ge=0)
 
     @property
     def is_verified(self) -> bool:
         """True only for VERIFIED published benchmark observations."""
         return self.verification_status == VerificationStatus.VERIFIED
+
+    @model_validator(mode="after")
+    def _validate_term_flags(self) -> "RateProvenance":
+        if self.benchmark_id in BENCHMARK_TENOR_DAYS:
+            matched = is_benchmark_term_matched(self.benchmark_id, self.contract_days)
+            mismatch = abs(self.contract_days - BENCHMARK_TENOR_DAYS[self.benchmark_id])
+            if (
+                self.is_term_matched != matched
+                or self.is_term_proxy == matched
+                or self.tenor_mismatch_days != mismatch
+            ):
+                raise ValueError(
+                    "term flags inconsistent with benchmark tenor and contract_days; "
+                    "a term proxy can never be labelled maturity-matched"
+                )
+        elif self.is_term_matched or self.is_term_proxy or self.tenor_mismatch_days is not None:
+            raise ValueError(
+                f"{self.benchmark_id.value} has no benchmark tenor and cannot be term-matched"
+            )
+        if self.is_research_override and self.is_verified:
+            raise ValueError("is_research_override applies only to UNVERIFIED observations")
+        return self
+
+    def quality_warnings(self) -> tuple[RateQualityWarning, ...]:
+        """Ordered DEGRADED reasons; empty only for VERIFIED and maturity-matched rates."""
+        warnings: list[RateQualityWarning] = []
+        if not self.is_verified:
+            warnings.append(RateQualityWarning.UNVERIFIED_RATE_PROVENANCE)
+            if self.is_research_override:
+                warnings.append(RateQualityWarning.RESEARCH_OVERRIDE_UNVERIFIED_RATE)
+        if not self.is_term_matched:
+            # Benchmark term proxies, and USER_EXPLICIT_CONSTANT (no tenor, so maturity
+            # suitability is never established).
+            warnings.append(RateQualityWarning.RATE_TERM_MISMATCH)
+        return tuple(warnings)
 
 
 class Greeks(BaseModel):
@@ -217,6 +282,7 @@ class Greeks(BaseModel):
     delta_reference: str | None = None
     rho_convention: str | None = None
     reason: str | None = None
+    warnings: tuple[RateQualityWarning, ...] = ()
 
 
 class OptionValuation(BaseModel):
@@ -235,6 +301,7 @@ class OptionValuation(BaseModel):
     rate_provenance: RateProvenance | None = None
     calculation_version: str = CALCULATION_VERSION
     reason: str | None = None
+    warnings: tuple[RateQualityWarning, ...] = ()
 
 
 class ImpliedVolResult(BaseModel):
@@ -256,3 +323,4 @@ class ImpliedVolResult(BaseModel):
     rate_provenance: RateProvenance | None = None
     calculation_version: str = CALCULATION_VERSION
     reason: str | None = None
+    warnings: tuple[RateQualityWarning, ...] = ()

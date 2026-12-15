@@ -6,7 +6,70 @@ This document maintains a structured, copy-paste-ready engineering status report
 
 ---
 
-## Latest Report — Sprint 3B: Independent Review Round 1 Corrections (IR1–IR5) Applied
+## Latest Report — Sprint 3B: Independent Review Round 2 Corrections (R6–R7) Applied
+
+```markdown
+# AstraQuant — Sprint 3B Slices 3B.1/3B.2 Independent Review Round 2 Corrections Report
+Date: 2026-12-15 | Phase: Sprint 3B (Slices 3B.1/3B.2, final corrections) | Status: STOPPED — AWAITING INDEPENDENT ARCHITECT APPROVAL
+Slices 3B.3, 3B.4, 3B.5 NOT started. No real RBI/FBIL rate ingestion. No API routes.
+
+## 0. Input
+Independent review of AstraQuant_Sprint3B_Slice1-2_IR1.zip: IR1–IR5 substantially correct; R6 (term-proxy status not propagated) and R7 (documentation) to correct; fresh disposable PostgreSQL/TimescaleDB migration test required.
+
+## 1. R6 — Term-proxy status propagation (full detail: docs/SPRINT3B_ARCHITECT_REVIEW.md §6)
+- backend/app/domain/quant.py
+  - New RateQualityWarning: UNVERIFIED_RATE_PROVENANCE, RESEARCH_OVERRIDE_UNVERIFIED_RATE, RATE_TERM_MISMATCH, RATE_PROVENANCE_MISSING.
+  - TERM_MATCH_TOLERANCE_DAYS + is_benchmark_term_matched() moved here (RBI_TBILL_91D ±7 d of 91; FBIL_ON_MIBOR only 1 d).
+  - RateProvenance.contract_days (= ceil(T·365) the rate was resolved for) and a validator: term flags must equal the benchmark rule, so a proxy can never be labelled maturity-matched; USER_EXPLICIT_CONSTANT can never be term-matched; is_research_override only on UNVERIFIED.
+  - RateProvenance.quality_warnings(): ordered warnings; empty only when VERIFIED and term-matched.
+  - OptionValuation, Greeks, ImpliedVolResult gain `warnings`.
+- valuation.py: VALID only when quality_warnings() is empty; otherwise DEGRADED, price kept (never discarded), reason = warnings joined by "|". Greeks inherit the same status and warnings. EXPIRED results still carry warnings. Provenance resolved for a different maturity → INVALID_INPUT (RATE_CONTRACT_DAYS_MISMATCH).
+- iv_solver.py: solved IV is VALID only with a VERIFIED, term-matched provenance; otherwise DEGRADED with the same warnings and the IV retained. Raw rate_cc with no provenance → DEGRADED (RATE_PROVENANCE_MISSING) — implementer addition, flagged for review. Cross-maturity provenance → INVALID_INPUT.
+- rates.py: select() records contract_days; uses is_benchmark_term_matched().
+- pricing.py: contract_days_from_year_fraction().
+- Reviewer decision points: (a) USER_EXPLICIT_CONSTANT carries UNVERIFIED_RATE_PROVENANCE + RATE_TERM_MISMATCH (no tenor, maturity suitability never established); (b) RATE_PROVENANCE_MISSING code.
+
+## 2. R7 — Documentation
+ADR-006 (decision 4 rewritten: no universal default; explicit policy per experiment), SPRINT3B_REFERENCE_RATE_RESEARCH.md (§4, superseded "default" wording marked), SPRINT3B_API_CONTRACTS.md (contract_days, warnings, rules), SPRINT3B_IMPLEMENTATION_PLAN.md, SPRINT3B_MATHEMATICAL_SPECIFICATION.md (status note), SPRINT3B_ARCHITECT_REVIEW.md §6, TASKS.md, README.md, this report. All documents state: explicit policy per experiment; benchmark-specific term matching; RATE_TERM_MISMATCH/DEGRADED propagation; VERIFIED source provenance ≠ maturity suitability; no silent curve interpolation or benchmark substitution; a term proxy is never maturity-matched.
+
+## 3. Tests
+- tests/test_sprint3b_pricing_greeks_iv.py: 196 → 227. R6 matrix of 10 rate scenarios (RBI 91/7/30 d, FBIL 1/7/30 d VERIFIED; RBI 91 d, FBIL 1 d, RBI 7 d, FBIL 30 d UNVERIFIED via research override): value_option × {Black-76, BSM} (status, warnings, reason, price retained, Greeks status/warnings identical) = 20 cases; implied_volatility (status, warnings, IV retained, tenor_mismatch_days) = 10 cases; explicit constant never term-matched; proxy-labelled-matched rejected; cross-maturity provenance rejected; IV without provenance DEGRADED; EXPIRED keeps warnings. Existing IV tests without provenance now assert DEGRADED/RATE_PROVENANCE_MISSING.
+- tests/test_sprint3b_rates_and_migration.py: 39 (unchanged, all passing with contract_days).
+- Full suite: 331 passed.
+
+## 4. Verification on the developer machine (scripts\verify_and_package.cmd, log logs\verify_latest.log, run 2026-12-15 21:55–21:57 IST, all 23 steps exit code 0)
+- docker compose ps -> astraquant_timescaledb (timescale/timescaledb:2.20.3-pg16) Up (healthy) 0.0.0.0:5433->5432
+- uv sync -> Resolved 58 packages, Checked 56 packages (no changes)
+- Existing dev DB: uv run alembic upgrade head -> no pending revisions; uv run alembic current -> 20261215_0012 (head)
+- FRESH disposable PostgreSQL/TimescaleDB (new container astraquant_migration_test, no volume, Docker-assigned 127.0.0.1:57289, removed after the test; the dev database was not reset or modified):
+  - alembic current (before) -> no revision
+  - alembic upgrade head -> ran all 12 revisions: (base) -> 20261207_0001 -> ... -> 20261208_0011 -> 20261215_0012
+  - alembic current -> 20261215_0012 (head)
+  - alembic downgrade 20261208_0011 -> "Running downgrade 20261215_0012 -> 20261208_0011"
+  - alembic upgrade head -> "Running upgrade 20261208_0011 -> 20261215_0012"; alembic current -> 20261215_0012 (head)
+  - psql checks (scripts/sql/pg_fresh_migration_checks.sql): alembic_version 20261215_0012; timescaledb extension 2.20.3; tables macro_rates, quant_calculation_runs; 14 constraints incl. ck_macro_rates_benchmark_id, ck_macro_rates_verified_ref, ck_macro_rates_yield_range, ck_macro_rates_tenor_pos, ck_macro_rates_effective_after_obs, ck_macro_rates_verif_status, uq_macro_rates_benchmark_obs_method, macro_rates_source_id_fkey, ck_quant_runs_sha256_len, ck_quant_runs_kind, ck_quant_runs_version, uq_quant_runs_replay_key; NOTICE PASS: ck_macro_rates_benchmark_id enforced; PASS: ck_macro_rates_verified_ref enforced; PASS: ck_quant_runs_sha256_len enforced; FRESH_DB_CHECKS_COMPLETE
+  - docker stop astraquant_migration_test -> removed (--rm)
+  - Dev DB re-checked afterwards: alembic current -> 20261215_0012 (head) (unchanged)
+- uv run pytest -q -> 331 passed, 1 warning in 20.49s (pre-existing StarletteDeprecationWarning)
+- uv run ruff check . -> All checks passed!
+- uv run mypy backend -> Success: no issues found in 62 source files
+- npm run typecheck -> exit 0; npm run lint -> exit 0; npm test -> Test Files 1 passed (1), Tests 7 passed (7); npm run build -> Compiled successfully, Generating static pages (8/8)
+- Architect ZIP -> D:\Trading\AstraQuant_Sprint3B_Slice1-2_R6.zip, FORBIDDEN_ENTRIES: 0 (rebuilt by scripts\package_only.cmd after this report was written)
+- Note: a first run of the fresh-DB step failed to start the container because host port 5434 was already allocated by another process; no database was touched. The runner now uses a Docker-assigned free localhost port and the rerun above passed.
+
+## 5. Governance
+No broker/live execution code; no real market or rate data; virtual-only isolation tests passing; no Redis/Kafka/QuantLib.
+
+## 6. Requested Next Step
+Independent architect review of R6–R7 and D:\Trading\AstraQuant_Sprint3B_Slice1-2_R6.zip, including decision points (a) and (b) in §1. STOP until approval; Slice 3B.3 not authorized.
+```
+
+---
+
+## Archive — Sprint 3B Independent Review Round 1 Corrections Report
+
+<details>
+<summary>2026-12-15 — Sprint 3B IR1–IR5 Corrections Report (superseded by R6–R7)</summary>
 
 ```markdown
 # AstraQuant — Sprint 3B Slices 3B.1/3B.2 Independent Review Corrections Report
@@ -40,7 +103,11 @@ Slices 3B.3, 3B.4, 3B.5 NOT started. No real RBI/FBIL rate ingestion introduced.
 - Alembic — SQLITE ONLY:
   - pytest SQLite migration tests (upgrade/downgrade roundtrip incl. 20261215_0012 CHECK constraints) passed.
   - CLI against SQLite (ASTRAQUANT_DATABASE_URL=sqlite:////tmp/aq_cli.db): uv run alembic upgrade head -> "Running upgrade 20261208_0011 -> 20261215_0012"; uv run alembic current -> 20261215_0012 (head)
-- Alembic — PostgreSQL/TimescaleDB: NOT VERIFIED. The review workspace cannot pull timescale/timescaledb:2.20.3-pg16 (Docker Hub blocked) and migration 0001 requires the timescaledb extension. Must be run on the local Docker database (127.0.0.1:5433): `uv run alembic upgrade head` then `uv run alembic current` (expected `20261215_0012 (head)`).
+- Alembic — PostgreSQL/TimescaleDB (VERIFIED on the local Docker database via scripts\verify_and_package.cmd, log: logs\verify_latest.log, 2026-12-15 19:16 IST):
+  - docker compose ps -> astraquant_timescaledb (timescale/timescaledb:2.20.3-pg16) Up (healthy), 0.0.0.0:5433->5432
+  - uv run alembic upgrade head -> "Context impl PostgresqlImpl." (no pending revisions; 20261215_0012 had already been applied to this database before this run)
+  - uv run alembic current -> 20261215_0012 (head)
+- Same run on the developer machine (Windows, local .venv): uv sync -> no changes; uv run pytest -q -> 300 passed, 1 warning in 68.80s; ruff -> All checks passed!; mypy -> Success: no issues found in 62 source files; npm typecheck/lint exit 0; npm test 7 passed; next build 8/8 static pages; architect ZIP -> FORBIDDEN_ENTRIES: 0.
 
 ## 4. Governance
 - No broker/live execution code; no real market or rate data; no Redis/Kafka/QuantLib; virtual-only isolation tests passing.
@@ -48,6 +115,8 @@ Slices 3B.3, 3B.4, 3B.5 NOT started. No real RBI/FBIL rate ingestion introduced.
 ## 5. Requested Next Step
 Independent architect review of the IR1–IR5 corrections and D:\Trading\AstraQuant_Sprint3B_Slice1-2_IR1.zip. STOP until approval; Slice 3B.3 not authorized.
 ```
+
+</details>
 
 ---
 

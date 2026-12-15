@@ -50,6 +50,11 @@ def year_fraction_act365f(pricing_ts_utc: datetime, expiry_ts_utc: datetime) -> 
     return max(0.0, seconds) / SECONDS_PER_YEAR_ACT365F
 
 
+def contract_days_from_year_fraction(t_years: float) -> int:
+    """Whole calendar days to expiry: ``ceil(T * 365)`` (rate provenance ``contract_days``)."""
+    return max(0, math.ceil(t_years * 365.0 - 1e-9))
+
+
 def require_european(exercise_style: ExerciseStyle) -> None:
     """Fail closed on non-European exercise (HTTP 422 ``UNSUPPORTED_EXERCISE_STYLE``)."""
     if exercise_style != ExerciseStyle.EUROPEAN:

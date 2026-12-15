@@ -1,6 +1,6 @@
 # TASKS.md — AstraQuant Implementation Roadmap & Sprint Tracker
 
-**Current Phase:** Sprint 3B — Planning completed; Slices 3B.1 & 3B.2 implemented; Independent Review Round 1 corrections (IR1–IR5) applied; **awaiting independent architect approval**  
+**Current Phase:** Sprint 3B — Planning completed; Slices 3B.1 & 3B.2 implemented; Independent Review corrections Round 1 (IR1–IR5) and Round 2 (R6–R7) applied; **awaiting independent architect approval**  
 **Gate Status:** **STOPPED AFTER SLICE 3B.2 CORRECTIONS** *(Slices 3B.3–3B.5 are NOT authorized. No real RBI/FBIL rate ingestion. Wait for independent architect review.)*  
 **Authoritative Architecture:** [docs/MASTER_ARCHITECTURE.md](docs/MASTER_ARCHITECTURE.md)
 
@@ -102,11 +102,17 @@
   - IR4: `record_macro_rate()` compares all 12 immutable persisted fields; conflicts list `conflicting_fields`.
   - IR5: documentation consistency (this file, plan, review, API contracts, README).
 - [x] Tests: `tests/test_sprint3b_rates_and_migration.py` (39) and `tests/test_sprint3b_pricing_greeks_iv.py` (196) — full suite `300 passed`, `ruff` clean, `mypy` clean (62 files); frontend typecheck/lint/test (7)/build passing.
+- [x] **Independent Review Round 2 corrections (`docs/SPRINT3B_ARCHITECT_REVIEW.md` §6):**
+  - R6: term-proxy status propagated — price, Greeks and IV are `VALID` only with a VERIFIED **and** term-matched rate; otherwise `DEGRADED` with `warnings` (`UNVERIFIED_RATE_PROVENANCE`, `RESEARCH_OVERRIDE_UNVERIFIED_RATE`, `RATE_TERM_MISMATCH`, `RATE_PROVENANCE_MISSING`); results retained; `RateProvenance.contract_days` + validator (a proxy can never be labelled matched); cross-maturity provenance reuse rejected (`RATE_CONTRACT_DAYS_MISMATCH`).
+  - R7: ADR-006, rate research, API contracts, implementation plan, review, handoff report, TASKS, README: no universal default benchmark; explicit policy per experiment; benchmark-specific term matching; VERIFIED provenance ≠ maturity suitability; no silent interpolation/substitution.
+- [x] Tests after Round 2: `test_sprint3b_rates_and_migration.py` (39), `test_sprint3b_pricing_greeks_iv.py` (227); full suite `331 passed`.
+- [x] Fresh PostgreSQL/TimescaleDB migration test on a disposable container (`scripts/verify_and_package.cmd`), existing dev database untouched.
 - [ ] **GATE:** Independent architect approval of Slices 3B.1/3B.2 & authorization for Slice 3B.3 (volatility & statistics/Hurst).
 - [ ] Slice 3B.3: `volatility.py` (CC, Parkinson, intraday RV, no-extrapolation IV surface), `statistics.py` (moments, Ljung-Box, ADF/KPSS, DFA on increments per R6, R/S, bootstrap CI)
 - [ ] Slice 3B.4: `monte_carlo.py` (PCG64 GBM/MJD/block bootstrap), `risk_metrics.py` (Hist/Normal/t/MC VaR-ES + Kupiec/Christoffersen)
 - [ ] Slice 3B.5: `/api/v1/quant/*` read-only routes + frontend IV/Greeks/risk provenance panel
-- [ ] Live PostgreSQL/TimescaleDB: `uv run alembic upgrade head` + `uv run alembic current` for `20261215_0012` on the local Docker database — **not yet verified** (only SQLite migration tests and SQLite CLI upgrade have run).
+- [x] Live PostgreSQL/TimescaleDB: `uv run alembic current` -> `20261215_0012 (head)` on the local Docker database (`astraquant_timescaledb`, healthy), verified 2026-12-15 via `scripts/verify_and_package.cmd`.
+- [x] Repeatable verification + packaging: `scripts/verify_and_package.cmd` runs docker, uv sync, alembic upgrade/current, pytest, ruff, mypy, frontend typecheck/lint/test/build and the `for Zip.md` architect ZIP, logging to `logs/verify_latest.log`.
 
 ---
 

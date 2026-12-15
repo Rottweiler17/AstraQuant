@@ -34,6 +34,7 @@ from backend.app.domain.quant import (
     RateBenchmarkId,
     RatePolicy,
     RateProvenance,
+    is_benchmark_term_matched,
     is_blank_or_sentinel,
 )
 
@@ -43,10 +44,6 @@ _POLICY_BENCHMARK: dict[RatePolicy, RateBenchmarkId] = {
     RatePolicy.FBIL_ON_MIBOR_LATEST_PUBLISHED: RateBenchmarkId.FBIL_ON_MIBOR,
 }
 _EXPLICIT_RATE_ABS_LIMIT = 1.0
-TERM_MATCH_TOLERANCE_DAYS: dict[RateBenchmarkId, int] = {
-    RateBenchmarkId.RBI_TBILL_91D: 7,
-    RateBenchmarkId.FBIL_ON_MIBOR: 0,
-}
 
 
 def simple_yield_to_continuous(raw_yield_pct: Decimal, tenor_days: int) -> float:
@@ -116,7 +113,7 @@ class RateSelectionService:
             raise CapabilityError("contract_days cannot be negative", code="INVALID_INPUT")
 
         if policy == RatePolicy.USER_EXPLICIT_CONSTANT:
-            return self._explicit(explicit_rate_cc, explicit_reference)
+            return self._explicit(explicit_rate_cc, explicit_reference, contract_days)
 
         benchmark = _POLICY_BENCHMARK[policy]
         as_of = _ist_date(pricing_ts)
@@ -171,7 +168,7 @@ class RateSelectionService:
 
         tenor = BENCHMARK_TENOR_DAYS[benchmark]
         mismatch = abs(contract_days - tenor)
-        term_matched = mismatch <= TERM_MATCH_TOLERANCE_DAYS[benchmark]
+        term_matched = is_benchmark_term_matched(benchmark, contract_days)
         override_used = latest.verification_status != VerificationStatus.VERIFIED
         return RateProvenance(
             benchmark_id=benchmark,
@@ -191,10 +188,13 @@ class RateSelectionService:
             is_research_override=override_used,
             verification_status=latest.verification_status,
             source_reference=latest.source_reference,
+            contract_days=contract_days,
         )
 
     @staticmethod
-    def _explicit(rate_cc: float | None, reference: str | None) -> RateProvenance:
+    def _explicit(
+        rate_cc: float | None, reference: str | None, contract_days: int
+    ) -> RateProvenance:
         if (
             rate_cc is None
             or not math.isfinite(rate_cc)
@@ -220,6 +220,7 @@ class RateSelectionService:
             is_synthetic_or_manual=True,
             verification_status=VerificationStatus.UNVERIFIED,
             source_reference=(reference or "").strip() or "USER_EXPLICIT_CONSTANT",
+            contract_days=contract_days,
         )
 
 

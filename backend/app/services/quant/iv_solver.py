@@ -8,6 +8,10 @@ Order of operations:
 5. Identifiability: if price <= model(σ_min) the IV is not identifiable -> ``OUT_OF_BOUNDS``
    (``INDETERMINATE_AT_INTRINSIC``); a fabricated σ is never returned.
 6. ``brentq`` on ``[1e-6, 10]`` (expanding to 20 only if needed), then residual verification.
+7. Rate quality (reviews IR1, R6): a solved IV is ``VALID`` only with a VERIFIED, maturity-matched
+   ``rate_provenance``. Otherwise the IV is kept but ``DEGRADED`` with explicit ``warnings``
+   (``UNVERIFIED_RATE_PROVENANCE``, ``RESEARCH_OVERRIDE_UNVERIFIED_RATE``, ``RATE_TERM_MISMATCH``,
+   or ``RATE_PROVENANCE_MISSING`` when only a raw ``rate_cc`` is supplied).
 """
 
 import math
@@ -23,9 +27,11 @@ from backend.app.domain.quant import (
     PricingModel,
     QuantStatus,
     RateProvenance,
+    RateQualityWarning,
 )
 from backend.app.services.quant.pricing import (
     QuantInputError,
+    contract_days_from_year_fraction,
     model_price,
     require_bsm_carry,
     require_european,
@@ -116,12 +122,18 @@ def implied_volatility(
     """Solve for decimal annualized implied volatility with an explicit status."""
     require_european(exercise_style)
     t = time_to_expiry_years
+    warnings: tuple[RateQualityWarning, ...] = (
+        rate_provenance.quality_warnings()
+        if rate_provenance is not None
+        else (RateQualityWarning.RATE_PROVENANCE_MISSING,)
+    )
     base = {
         "model": model,
         "contract_type": contract_type,
         "price_source": price_source,
         "time_to_expiry_years": t,
         "rate_provenance": rate_provenance,
+        "warnings": warnings,
     }
 
     price, unusable = resolve_market_price(
@@ -145,6 +157,13 @@ def implied_volatility(
             q = require_bsm_carry(dividend_yield)
         if rate_provenance is not None and rate_provenance.rate_cc != rate_cc:
             raise QuantInputError("rate_cc does not match the supplied rate_provenance.rate_cc")
+        if rate_provenance is not None and math.isfinite(t) and t >= 0.0:
+            days = contract_days_from_year_fraction(t)
+            if rate_provenance.contract_days != days:
+                raise QuantInputError(
+                    f"RATE_CONTRACT_DAYS_MISMATCH: rate provenance resolved for "
+                    f"{rate_provenance.contract_days} days but the contract has {days} days"
+                )
         validate_inputs(
             underlying=underlying,
             strike=strike,
@@ -220,10 +239,9 @@ def implied_volatility(
             **bounded,
             **base,
         )
-    degraded = rate_provenance is not None and not rate_provenance.is_verified
     return ImpliedVolResult(
-        status=QuantStatus.DEGRADED if degraded else QuantStatus.VALID,
-        reason="UNVERIFIED_RATE_PROVENANCE" if degraded else None,
+        status=QuantStatus.DEGRADED if warnings else QuantStatus.VALID,
+        reason="|".join(w.value for w in warnings) or None,
         implied_vol=sigma_hat,
         iterations=int(info.iterations),
         price_residual=residual,

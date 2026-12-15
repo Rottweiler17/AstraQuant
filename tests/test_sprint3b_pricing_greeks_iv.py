@@ -12,11 +12,13 @@ from decimal import Decimal
 from pathlib import Path
 
 import pytest
+from pydantic import ValidationError
 
 from backend.app.core.exceptions import CapabilityError
 from backend.app.domain.capabilities import ProviderEntitlement
 from backend.app.domain.enums import ContractType, EntitlementApprovalStatus, VerificationStatus
 from backend.app.domain.quant import (
+    FBIL_METHODOLOGY_POST,
     ExerciseStyle,
     MacroRateObservation,
     PriceSource,
@@ -25,6 +27,8 @@ from backend.app.domain.quant import (
     RateBenchmarkId,
     RatePolicy,
     RateProvenance,
+    RateQualityWarning,
+    fbil_earliest_publication_utc,
 )
 from backend.app.services.quant.greeks import black76_greeks, bsm_greeks, model_greeks
 from backend.app.services.quant.iv_solver import (
@@ -267,12 +271,14 @@ def test_iv_round_trip_or_honest_out_of_bounds(
     ).vega_unit
     assert vega is not None
     if price - lower > 1e-6 and vega > 1e-3:
-        assert res.status == QuantStatus.VALID, res.reason
+        # Numerically solved; no rate provenance supplied -> DEGRADED (R6), never VALID.
+        assert res.status == QuantStatus.DEGRADED, res.reason
+        assert res.warnings == (RateQualityWarning.RATE_PROVENANCE_MISSING,)
         assert res.implied_vol is not None
         assert abs(res.implied_vol - sigma) <= 1e-7 * max(1.0, 1.0 / vega) + 1e-9
         assert res.price_residual is not None
         assert res.price_residual <= residual_tolerance(u, strike)
-    elif res.status != QuantStatus.VALID:
+    elif res.status not in (QuantStatus.VALID, QuantStatus.DEGRADED):
         # A price that underflows to exactly 0.0 is not a usable market price (INVALID_INPUT);
         # any positive non-identifiable price must be OUT_OF_BOUNDS. Never a fabricated σ.
         expected = QuantStatus.INVALID_INPUT if price == 0.0 else QuantStatus.OUT_OF_BOUNDS
@@ -296,7 +302,7 @@ def test_iv_nifty_atm_residual_meets_r1_tolerance() -> None:
         rate_cc=0.065,
         market_price=price,
     )
-    assert res.status == QuantStatus.VALID
+    assert res.status == QuantStatus.DEGRADED  # raw rate_cc only: RATE_PROVENANCE_MISSING
     assert res.implied_vol == pytest.approx(sigma, abs=1e-10)
     assert res.price_residual is not None and res.price_residual <= 1e-6
 
@@ -357,9 +363,10 @@ def test_iv_quote_provenance_rules() -> None:
     mid = implied_volatility(
         B76, CE, price_source=PriceSource.BBO_MID, bid=505.0, ask=515.0, **common
     )
-    assert mid.status == QuantStatus.VALID and mid.market_price == 510.0
+    assert mid.status == QuantStatus.DEGRADED and mid.market_price == 510.0
+    assert mid.warnings == (RateQualityWarning.RATE_PROVENANCE_MISSING,)
     ltp = implied_volatility(B76, CE, price_source=PriceSource.LTP_EXPLICIT, ltp=510.0, **common)
-    assert ltp.status == QuantStatus.VALID and ltp.price_source == PriceSource.LTP_EXPLICIT
+    assert ltp.status == QuantStatus.DEGRADED and ltp.price_source == PriceSource.LTP_EXPLICIT
 
 
 def test_american_exercise_fails_closed_422() -> None:
@@ -380,177 +387,287 @@ def test_american_exercise_fails_closed_422() -> None:
 
 # ----------------------------------------------------------------------- valuation
 
+_SRC = uuid.UUID("00000000-0000-0000-0000-00000000b001")
+_FBIL_SRC = uuid.UUID("00000000-0000-0000-0000-00000000f001")
+_PRICING = datetime(2026, 12, 15, 9, 0, tzinfo=UTC)  # 14:30 IST
+_TEST_VERIFIED_REF = "TEST_ONLY_SIMULATED_VERIFIED_RECORD (synthetic, not real RBI/FBIL data)"
+_W = RateQualityWarning
 
-def _verified_rate(rate_pct: str = "6.5") -> RateProvenance:
-    """RateProvenance from a separately labelled simulated VERIFIED observation (selection path)."""
-    obs = MacroRateObservation(
-        source_id=_SRC,
-        benchmark_id=RateBenchmarkId.RBI_TBILL_91D,
-        raw_yield_pct=Decimal(rate_pct),
-        tenor_days=91,
-        observation_date=date(2026, 12, 9),
-        effective_date=date(2026, 12, 9),
-        publication_ts_utc=datetime(2026, 12, 9, 12, 30, tzinfo=UTC),
-        methodology_version="RBI_TBILL_91D_CUTOFF_YIELD_V1",
-        source_reference="TEST_ONLY_SIMULATED_VERIFIED_RECORD (synthetic, not real RBI data)",
-        verification_status=VerificationStatus.VERIFIED,
+
+def _expiry(days: int) -> datetime:
+    return _PRICING + timedelta(days=days)
+
+
+def _entitlement(source_id: uuid.UUID, agreement: str | None = None) -> ProviderEntitlement:
+    return ProviderEntitlement(
+        entitlement_id=uuid.uuid4(),
+        source_id=source_id,
+        data_product="REFERENCE_RATES",
+        permitted_use="NON_COMMERCIAL_RESEARCH",
+        agreement_reference=agreement,
+        approval_status=EntitlementApprovalStatus.APPROVED,
+        effective_from=date(2020, 1, 1),
     )
-    return RateSelectionService().select(
-        RatePolicy.RBI_TBILL_91D_LATEST_PUBLISHED,
-        pricing_ts_utc=_PRICING,
-        contract_days=7,
-        observations=[obs],
-        entitlement=ProviderEntitlement(
-            entitlement_id=uuid.uuid4(),
+
+
+def _prov(benchmark: RateBenchmarkId, days: int, *, verified: bool = True) -> RateProvenance:
+    """Resolve provenance via RateSelectionService (UNVERIFIED only through research override)."""
+    status = VerificationStatus.VERIFIED if verified else VerificationStatus.UNVERIFIED
+    ref = _TEST_VERIFIED_REF if verified else "SYNTHETIC_TEST_FIXTURE"
+    if benchmark == RateBenchmarkId.RBI_TBILL_91D:
+        obs = MacroRateObservation(
             source_id=_SRC,
-            data_product="REFERENCE_RATES",
-            permitted_use="NON_COMMERCIAL_RESEARCH",
-            approval_status=EntitlementApprovalStatus.APPROVED,
-            effective_from=date(2020, 1, 1),
-        ),
+            benchmark_id=benchmark,
+            raw_yield_pct=Decimal("6.5"),
+            tenor_days=91,
+            observation_date=date(2026, 12, 9),
+            effective_date=date(2026, 12, 9),
+            publication_ts_utc=datetime(2026, 12, 9, 12, 30, tzinfo=UTC),
+            methodology_version="RBI_TBILL_91D_CUTOFF_YIELD_V1",
+            source_reference=ref,
+            verification_status=status,
+        )
+        policy, ent = RatePolicy.RBI_TBILL_91D_LATEST_PUBLISHED, _entitlement(_SRC)
+    else:
+        obs = MacroRateObservation(
+            source_id=_FBIL_SRC,
+            benchmark_id=benchmark,
+            raw_yield_pct=Decimal("6.4"),
+            tenor_days=1,
+            observation_date=date(2026, 12, 14),
+            effective_date=date(2026, 12, 14),
+            publication_ts_utc=fbil_earliest_publication_utc(date(2026, 12, 14)),
+            methodology_version=FBIL_METHODOLOGY_POST,
+            source_reference=ref,
+            verification_status=status,
+        )
+        policy = RatePolicy.FBIL_ON_MIBOR_LATEST_PUBLISHED
+        ent = _entitlement(_FBIL_SRC, agreement="SYNTHETIC-TEST-FBIL-LICENSE")
+    return RateSelectionService().select(
+        policy,
+        pricing_ts_utc=_PRICING,
+        contract_days=days,
+        observations=[obs],
+        entitlement=ent,
+        allow_unverified_research_override=not verified,
     )
 
 
-def _explicit_rate() -> RateProvenance:
+def _explicit_rate(days: int) -> RateProvenance:
     return RateSelectionService().select(
         RatePolicy.USER_EXPLICIT_CONSTANT,
         pricing_ts_utc=_PRICING,
-        contract_days=7,
+        contract_days=days,
         explicit_rate_cc=0.065,
     )
 
 
-_SRC = uuid.UUID("00000000-0000-0000-0000-00000000b001")
-_PRICING = datetime(2026, 12, 15, 4, 0, tzinfo=UTC)
-_EXPIRY = datetime(2026, 12, 22, 10, 0, tzinfo=UTC)
+RBI, FBIL = RateBenchmarkId.RBI_TBILL_91D, RateBenchmarkId.FBIL_ON_MIBOR
+_UNVERIFIED = (_W.UNVERIFIED_RATE_PROVENANCE, _W.RESEARCH_OVERRIDE_UNVERIFIED_RATE)
+
+# (benchmark, contract_days, verified, expected_status, expected_warnings)
+_R6_MATRIX = [
+    (RBI, 91, True, QuantStatus.VALID, ()),
+    (RBI, 7, True, QuantStatus.DEGRADED, (_W.RATE_TERM_MISMATCH,)),
+    (RBI, 30, True, QuantStatus.DEGRADED, (_W.RATE_TERM_MISMATCH,)),
+    (FBIL, 1, True, QuantStatus.VALID, ()),
+    (FBIL, 7, True, QuantStatus.DEGRADED, (_W.RATE_TERM_MISMATCH,)),
+    (FBIL, 30, True, QuantStatus.DEGRADED, (_W.RATE_TERM_MISMATCH,)),
+    (RBI, 91, False, QuantStatus.DEGRADED, _UNVERIFIED),
+    (FBIL, 1, False, QuantStatus.DEGRADED, _UNVERIFIED),
+    (RBI, 7, False, QuantStatus.DEGRADED, (*_UNVERIFIED, _W.RATE_TERM_MISMATCH)),
+    (FBIL, 30, False, QuantStatus.DEGRADED, (*_UNVERIFIED, _W.RATE_TERM_MISMATCH)),
+]
+_R6_IDS = [f"{b.value}-{d}d-{'verified' if v else 'unverified'}" for b, d, v, _, _ in _R6_MATRIX]
 
 
-def test_value_option_valid_only_with_verified_rate() -> None:
-    rate = _verified_rate()
+@pytest.mark.parametrize(
+    ("bench", "days", "verified", "status", "warnings"), _R6_MATRIX, ids=_R6_IDS
+)
+@pytest.mark.parametrize("model", [B76, BSM])
+def test_r6_valuation_and_greeks_status_matrix(
+    model: PricingModel,
+    bench: RateBenchmarkId,
+    days: int,
+    verified: bool,
+    status: QuantStatus,
+    warnings: tuple[RateQualityWarning, ...],
+) -> None:
+    rate = _prov(bench, days, verified=verified)
+    assert rate.is_term_matched is (_W.RATE_TERM_MISMATCH not in warnings)
+    q = 0.0 if model == BSM else None
+    val = value_option(
+        model,
+        CE,
+        underlying=25000.0,
+        strike=25100.0,
+        pricing_ts_utc=_PRICING,
+        expiry_ts_utc=_expiry(days),
+        volatility=0.15,
+        rate=rate,
+        dividend_yield=q,
+    )
+    assert val.status == status
+    assert val.warnings == warnings
+    assert val.reason == ("|".join(w.value for w in warnings) or None)
+    # The price is never discarded when an explicitly selected proxy/override is used.
+    assert val.theoretical_price == pytest.approx(
+        model_price(model, CE, 25000.0, 25100.0, days / 365, rate.rate_cc, 0.15, q), rel=1e-12
+    )
+    # Greeks inherit the same status and warnings as the valuation.
+    assert val.greeks.status == status
+    assert val.greeks.warnings == warnings
+    assert val.greeks.delta is not None
+
+
+@pytest.mark.parametrize(
+    ("bench", "days", "verified", "status", "warnings"), _R6_MATRIX, ids=_R6_IDS
+)
+def test_r6_implied_volatility_status_matrix(
+    bench: RateBenchmarkId,
+    days: int,
+    verified: bool,
+    status: QuantStatus,
+    warnings: tuple[RateQualityWarning, ...],
+) -> None:
+    rate = _prov(bench, days, verified=verified)
+    t = days / 365
+    price = black76_price(CE, 25000.0, 25100.0, t, rate.rate_cc, 0.17)
+    res = implied_volatility(
+        B76,
+        CE,
+        underlying=25000.0,
+        strike=25100.0,
+        time_to_expiry_years=t,
+        rate_cc=rate.rate_cc,
+        market_price=price,
+        rate_provenance=rate,
+    )
+    assert res.status == status
+    assert res.warnings == warnings
+    assert res.implied_vol == pytest.approx(0.17, abs=1e-9)  # kept, not discarded
+    assert res.rate_provenance is not None
+    assert res.rate_provenance.tenor_mismatch_days == abs(days - (91 if bench == RBI else 1))
+
+
+def test_explicit_constant_is_degraded_and_never_term_matched() -> None:
+    rate = _explicit_rate(91)
+    assert rate.is_term_matched is False and rate.is_term_proxy is False
+    assert rate.quality_warnings() == (_W.UNVERIFIED_RATE_PROVENANCE, _W.RATE_TERM_MISMATCH)
     val = value_option(
         B76,
         CE,
         underlying=25000.0,
         strike=25100.0,
         pricing_ts_utc=_PRICING,
-        expiry_ts_utc=_EXPIRY,
+        expiry_ts_utc=_expiry(91),
         volatility=0.15,
         rate=rate,
     )
-    assert val.status == QuantStatus.VALID and val.reason is None
-    assert val.rate_provenance is not None and val.rate_provenance.is_verified
-    assert val.theoretical_price == pytest.approx(
-        black76_price(
-            CE, 25000.0, 25100.0, year_fraction_act365f(_PRICING, _EXPIRY), rate.rate_cc, 0.15
-        )
-    )
-    assert val.greeks.status == QuantStatus.VALID and val.calculation_version == "S3B_CORE_V1"
+    assert val.status == QuantStatus.DEGRADED and val.greeks.status == QuantStatus.DEGRADED
+    assert val.warnings == (_W.UNVERIFIED_RATE_PROVENANCE, _W.RATE_TERM_MISMATCH)
+    with pytest.raises(ValidationError, match="cannot be term-matched"):
+        RateProvenance(**{**rate.model_dump(), "is_term_matched": True})
 
 
-def test_value_option_unverified_rates_are_degraded_never_valid() -> None:
-    explicit = value_option(
+def test_term_proxy_can_never_be_labelled_matched() -> None:
+    proxy = _prov(RBI, 7)
+    with pytest.raises(ValidationError, match="never be labelled maturity-matched"):
+        RateProvenance(**{**proxy.model_dump(), "is_term_matched": True, "is_term_proxy": False})
+    with pytest.raises(ValidationError, match="never be labelled maturity-matched"):
+        RateProvenance(**{**proxy.model_dump(), "tenor_mismatch_days": 0})
+    with pytest.raises(ValidationError, match="research_override"):
+        RateProvenance(**{**_prov(RBI, 91).model_dump(), "is_research_override": True})
+
+
+def test_provenance_resolved_for_another_maturity_is_rejected() -> None:
+    matched_91 = _prov(RBI, 91)
+    val = value_option(
         B76,
         CE,
         underlying=25000.0,
         strike=25100.0,
         pricing_ts_utc=_PRICING,
-        expiry_ts_utc=_EXPIRY,
+        expiry_ts_utc=_expiry(7),
         volatility=0.15,
-        rate=_explicit_rate(),
+        rate=matched_91,
     )
-    assert explicit.status == QuantStatus.DEGRADED
-    assert explicit.reason == "UNVERIFIED_RATE_PROVENANCE"
-    assert explicit.greeks.status == QuantStatus.DEGRADED
-    assert explicit.theoretical_price is not None  # computed, but visibly degraded
-
-    override_rate = _verified_rate().model_copy(
-        update={
-            "verification_status": VerificationStatus.UNVERIFIED,
-            "is_research_override": True,
-        }
-    )
-    overridden = value_option(
-        BSM,
-        PE,
+    assert val.status == QuantStatus.INVALID_INPUT
+    assert "RATE_CONTRACT_DAYS_MISMATCH" in (val.reason or "")
+    res = implied_volatility(
+        B76,
+        CE,
         underlying=25000.0,
         strike=25100.0,
-        pricing_ts_utc=_PRICING,
-        expiry_ts_utc=_EXPIRY,
-        volatility=0.15,
-        rate=override_rate,
-        dividend_yield=0.0,
+        time_to_expiry_years=7 / 365,
+        rate_cc=matched_91.rate_cc,
+        market_price=150.0,
+        rate_provenance=matched_91,
     )
-    assert overridden.status == QuantStatus.DEGRADED
-    assert overridden.reason == "RESEARCH_OVERRIDE_UNVERIFIED_RATE"
-    assert overridden.greeks.status == QuantStatus.DEGRADED
+    assert res.status == QuantStatus.INVALID_INPUT
+    assert "RATE_CONTRACT_DAYS_MISMATCH" in (res.reason or "")
+
+
+def test_iv_without_provenance_is_degraded_and_rate_must_match_provenance() -> None:
+    price = black76_price(CE, 25000.0, 25000.0, 91 / 365, 0.065, 0.16)
+    raw = implied_volatility(
+        B76,
+        CE,
+        underlying=25000.0,
+        strike=25000.0,
+        time_to_expiry_years=91 / 365,
+        rate_cc=0.065,
+        market_price=price,
+    )
+    assert raw.status == QuantStatus.DEGRADED
+    assert raw.warnings == (_W.RATE_PROVENANCE_MISSING,)
+    verified = _prov(RBI, 91)
+    mismatch = implied_volatility(
+        B76,
+        CE,
+        underlying=25000.0,
+        strike=25000.0,
+        time_to_expiry_years=91 / 365,
+        rate_cc=0.07,
+        market_price=price,
+        rate_provenance=verified,
+    )
+    assert mismatch.status == QuantStatus.INVALID_INPUT
 
 
 def test_value_option_expiry_and_invalid_input() -> None:
-    rate = _verified_rate()
+    expiry = _expiry(1)
     at_expiry = value_option(
         B76,
         CE,
         underlying=25300.0,
         strike=25100.0,
-        pricing_ts_utc=_EXPIRY,
-        expiry_ts_utc=_EXPIRY,
+        pricing_ts_utc=expiry,
+        expiry_ts_utc=expiry,
         volatility=0.15,
-        rate=rate,
+        rate=_prov(FBIL, 1).model_copy(
+            update={
+                "contract_days": 0,
+                "is_term_matched": False,
+                "is_term_proxy": True,
+                "tenor_mismatch_days": 1,
+            }
+        ),
     )
     assert at_expiry.status == QuantStatus.EXPIRED and at_expiry.theoretical_price == 200.0
     assert at_expiry.greeks.status == QuantStatus.EXPIRED
+    assert at_expiry.warnings == (_W.RATE_TERM_MISMATCH,)  # warnings still surfaced
     invalid = value_option(
         B76,
         CE,
         underlying=-5.0,
         strike=25100.0,
         pricing_ts_utc=_PRICING,
-        expiry_ts_utc=_EXPIRY,
+        expiry_ts_utc=_expiry(91),
         volatility=0.15,
-        rate=rate,
+        rate=_prov(RBI, 91),
     )
     assert invalid.status == QuantStatus.INVALID_INPUT and invalid.theoretical_price is None
-
-
-def test_iv_with_unverified_provenance_is_degraded_and_rate_must_match() -> None:
-    t = year_fraction_act365f(_PRICING, _EXPIRY)
-    price = black76_price(CE, 25000.0, 25000.0, t, 0.065, 0.16)
-    explicit = _explicit_rate()
-    res = implied_volatility(
-        B76,
-        CE,
-        underlying=25000.0,
-        strike=25000.0,
-        time_to_expiry_years=t,
-        rate_cc=explicit.rate_cc,
-        market_price=price,
-        rate_provenance=explicit,
-    )
-    assert res.status == QuantStatus.DEGRADED and res.reason == "UNVERIFIED_RATE_PROVENANCE"
-    assert res.implied_vol == pytest.approx(0.16, abs=1e-9)
-    verified = _verified_rate()
-    ok = implied_volatility(
-        B76,
-        CE,
-        underlying=25000.0,
-        strike=25000.0,
-        time_to_expiry_years=t,
-        rate_cc=verified.rate_cc,
-        market_price=black76_price(CE, 25000.0, 25000.0, t, verified.rate_cc, 0.16),
-        rate_provenance=verified,
-    )
-    assert ok.status == QuantStatus.VALID
-    mismatch = implied_volatility(
-        B76,
-        CE,
-        underlying=25000.0,
-        strike=25000.0,
-        time_to_expiry_years=t,
-        rate_cc=0.07,
-        market_price=price,
-        rate_provenance=verified,
-    )
-    assert mismatch.status == QuantStatus.INVALID_INPUT
 
 
 # ------------------------------------------------------------- R3: explicit BSM carry
@@ -591,9 +708,9 @@ def test_bsm_missing_carry_in_iv_and_valuation_is_invalid_input() -> None:
         underlying=100.0,
         strike=100.0,
         pricing_ts_utc=_PRICING,
-        expiry_ts_utc=_EXPIRY,
+        expiry_ts_utc=_expiry(91),
         volatility=0.2,
-        rate=_verified_rate(),
+        rate=_prov(RBI, 91),
     )
     assert val.status == QuantStatus.INVALID_INPUT and val.theoretical_price is None
     ok = value_option(
@@ -602,9 +719,9 @@ def test_bsm_missing_carry_in_iv_and_valuation_is_invalid_input() -> None:
         underlying=100.0,
         strike=100.0,
         pricing_ts_utc=_PRICING,
-        expiry_ts_utc=_EXPIRY,
+        expiry_ts_utc=_expiry(91),
         volatility=0.2,
-        rate=_verified_rate(),
+        rate=_prov(RBI, 91),
         dividend_yield=0.0,
     )
     assert ok.status == QuantStatus.VALID
