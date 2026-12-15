@@ -115,3 +115,15 @@ Decision points for the independent reviewer: (a) `USER_EXPLICIT_CONSTANT` carri
 
 **Observation (not changed, outside R8–R10):** close-to-close and Parkinson accept observations stamped after an optional `as_of_utc` (the staleness check simply finds no staleness). Rejecting them would be the analogue of R9 for price series; left unchanged pending the reviewer's decision.
 
+---
+
+## 9. Final Correction R11 — Price-Series Point-in-Time Integrity (2026-12-15)
+
+**Input:** independent review confirmed R8–R10 as correctly implemented and raised R11 from the observation disclosed at the end of §8.
+
+**Defect (reproduced on the R8–R10 code):** `close_to_close_volatility()` and `parkinson_volatility()` with `as_of_utc` before the last observation returned `VALID` using the observations after the cutoff; the staleness check only measured `as_of_utc − last ts` and never rejected future data (look-ahead bias).
+
+**Correction:** after the timestamp-form checks, every observation/bar timestamp is compared with `as_of_utc`; any `ts_utc > as_of_utc` → `INVALID_INPUT` with reason `FUTURE_DATED_OBSERVATION: …` listing each offending index and timestamp (first five, exact count). Nothing is filtered. `ts_utc == as_of_utc` is permitted. `as_of_utc = None` is unchanged. Parameters, numerical outputs and `inputs_sha256` for all previously valid inputs are unchanged (regression-pinned). Math spec §5.3 now states that **all historical price-series calculations enforce point-in-time cutoffs when `as_of_utc` is provided**.
+
+**Scope:** `volatility.py` (two functions + one helper), `tests/test_sprint3b3_review_corrections.py` (+9 tests), docs. Approved 3B.1/3B.2, migration 0012, pricing/Greeks/IV, API routes and frontend untouched. The §8 observation is resolved.
+

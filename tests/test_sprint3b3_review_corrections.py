@@ -459,3 +459,131 @@ def test_r10_successful_deterministic_bootstrap_unchanged() -> None:
     )
     no_ci = hurst_exponent(WHITE)
     assert no_ci.ci_status is None and no_ci.ci_level is None and no_ci.status == S.VALID
+
+
+# ================================================ R11 price-series point-in-time cutoff
+
+
+def test_r11_one_future_dated_close_is_rejected() -> None:
+    obs = _obs()  # 31 closes, T0 .. T0+30d
+    as_of = obs[-2].ts_utc  # only obs[30] is after the cutoff
+    res = close_to_close_volatility(obs, as_of_utc=as_of)
+    assert res.status == S.INVALID_INPUT and res.sigma_annualized is None
+    reason = res.reason or ""
+    assert reason.startswith("FUTURE_DATED_OBSERVATION: 1 observation(s)")
+    assert f"observation[30] ts_utc={obs[30].ts_utc.isoformat()}" in reason
+    assert as_of.isoformat() in reason
+
+
+def test_r11_multiple_future_dated_closes_are_rejected_not_filtered() -> None:
+    obs = _obs()
+    as_of = obs[27].ts_utc + timedelta(hours=1)  # obs[28], obs[29], obs[30] are future
+    res = close_to_close_volatility(obs, as_of_utc=as_of, min_returns=20)
+    assert res.status == S.INVALID_INPUT and res.sigma_annualized is None
+    reason = res.reason or ""
+    assert "3 observation(s)" in reason
+    for i in (28, 29, 30):
+        assert f"observation[{i}] ts_utc={obs[i].ts_utc.isoformat()}" in reason
+    # not silently filtered: the result is not the estimate on the 28 historical closes
+    assert res.n_returns == 0 and res.provenance.n_used == 0
+    # report is capped but the count is exact
+    many = close_to_close_volatility(obs, as_of_utc=obs[20].ts_utc)
+    assert "10 observation(s)" in (many.reason or "") and "(+5 more)" in (many.reason or "")
+
+
+def test_r11_one_future_dated_ohlc_bar_is_rejected() -> None:
+    bars = _bars()  # 30 bars, T0 .. T0+29d
+    res = parkinson_volatility(bars, as_of_utc=bars[-2].ts_utc)
+    assert res.status == S.INVALID_INPUT and res.sigma_annualized is None
+    reason = res.reason or ""
+    assert reason.startswith("FUTURE_DATED_OBSERVATION: 1 bar(s)")
+    assert f"bar[29] ts_utc={bars[29].ts_utc.isoformat()}" in reason
+
+
+def test_r11_multiple_future_dated_ohlc_bars_are_rejected() -> None:
+    bars = _bars()
+    res = parkinson_volatility(bars, as_of_utc=bars[25].ts_utc + timedelta(minutes=1))
+    assert res.status == S.INVALID_INPUT and res.sigma_annualized is None
+    assert "4 bar(s)" in (res.reason or "")
+    for i in (26, 27, 28, 29):
+        assert f"bar[{i}] ts_utc={bars[i].ts_utc.isoformat()}" in (res.reason or "")
+
+
+def test_r11_observation_exactly_at_as_of_is_accepted() -> None:
+    obs, bars = _obs(), _bars()
+    c2c = close_to_close_volatility(obs, as_of_utc=obs[-1].ts_utc, max_staleness=timedelta(0))
+    park = parkinson_volatility(bars, as_of_utc=bars[-1].ts_utc, max_staleness=timedelta(0))
+    assert c2c.status == S.VALID and park.status == S.VALID
+    assert c2c.sigma_annualized == close_to_close_volatility(obs).sigma_annualized
+    assert park.sigma_annualized == parkinson_volatility(bars).sigma_annualized
+
+
+def test_r11_valid_historical_dataset_unchanged() -> None:
+    """Values and hashes recorded from the R8-R10 implementation (before R11)."""
+    obs = _obs()
+    bars = _bars()
+    as_of = obs[-1].ts_utc + timedelta(hours=1)
+    c2c = close_to_close_volatility(obs, as_of_utc=as_of, max_staleness=timedelta(days=2))
+    park = parkinson_volatility(bars, as_of_utc=as_of, max_staleness=timedelta(days=2))
+    assert c2c.status == S.VALID and park.status == S.VALID
+    assert c2c.sigma_annualized == pytest.approx(0.17989438117636888, rel=1e-12)
+    assert park.sigma_annualized == pytest.approx(0.19067862739149574, rel=1e-12)
+    assert c2c.provenance.inputs_sha256 == (
+        "c79a173edda1948b924e9c5b6b547bac826baaa9791273f929ecfd09774f4193"
+    )
+    assert park.provenance.inputs_sha256 == (
+        "be269b3dd86ba4d47dc706da713d84e3b2336b2c8698cc10c81a36d1c8adf6f7"
+    )
+    at_cutoff = close_to_close_volatility(obs, as_of_utc=obs[-1].ts_utc)
+    assert at_cutoff.provenance.inputs_sha256 == (
+        "0755bba0c84c9ef6dd7d593eaa64fd40aef7ef34c0a882e3dd4f509bf12e5275"
+    )
+
+
+def test_r11_staleness_and_future_validation_work_together() -> None:
+    obs, bars = _obs(), _bars()
+    # stale but not future: computed, DEGRADED STALE_DATA (unchanged rule)
+    late = obs[-1].ts_utc + timedelta(days=10)
+    stale = close_to_close_volatility(obs, as_of_utc=late, max_staleness=timedelta(days=1))
+    assert stale.status == S.DEGRADED and W.STALE_DATA in stale.warnings
+    assert stale.sigma_annualized is not None
+    stale_p = parkinson_volatility(bars, as_of_utc=late, max_staleness=timedelta(days=1))
+    assert stale_p.status == S.DEGRADED and W.STALE_DATA in stale_p.warnings
+    # future-dated data is rejected even when a staleness limit is also configured
+    early = obs[-3].ts_utc
+    for res in (
+        close_to_close_volatility(obs, as_of_utc=early, max_staleness=timedelta(days=1)),
+        parkinson_volatility(bars, as_of_utc=early, max_staleness=timedelta(days=1)),
+    ):
+        assert res.status == S.INVALID_INPUT and res.warnings == ()
+        assert (res.reason or "").startswith("FUTURE_DATED_OBSERVATION")
+    # within both limits: VALID
+    fresh = close_to_close_volatility(
+        obs, as_of_utc=obs[-1].ts_utc + timedelta(hours=12), max_staleness=timedelta(days=1)
+    )
+    assert fresh.status == S.VALID
+
+
+def test_r11_naive_as_of_remains_invalid() -> None:
+    naive = datetime(2026, 1, 15, 10, 0)  # would also be "inside" the series
+    for res in (
+        close_to_close_volatility(_obs(), as_of_utc=naive),
+        parkinson_volatility(_bars(), as_of_utc=naive),
+    ):
+        assert res.status == S.INVALID_INPUT and "as_of_utc" in (res.reason or "")
+        assert not (res.reason or "").startswith("FUTURE_DATED_OBSERVATION")
+
+
+def test_r11_as_of_none_preserves_existing_behaviour() -> None:
+    obs, bars = _obs(), _bars()
+    c2c, park = close_to_close_volatility(obs), parkinson_volatility(bars)
+    assert c2c.status == S.VALID and park.status == S.VALID
+    assert c2c.provenance.inputs_sha256 == (
+        "39ab076209a4ec5e6afc9ac2a24d21ab5d28163b9a82817ae22a071b53097511"
+    )
+    # far-future-dated data is not a look-ahead when no cutoff is requested
+    shifted = [PriceObservation(o.ts_utc + timedelta(days=3650), o.close) for o in obs]
+    res = close_to_close_volatility(shifted)
+    assert res.status == S.VALID and res.sigma_annualized == c2c.sigma_annualized
+    # rolling windows (no as_of_utc) are unaffected
+    assert rolling_close_to_close_volatility(obs).status == S.VALID

@@ -6,7 +6,59 @@ This document maintains a structured, copy-paste-ready engineering status report
 
 ---
 
-## Latest Report — Sprint 3B: Slice 3B.3 Independent Review Corrections R8–R10
+## Latest Report — Sprint 3B: Slice 3B.3 Final Correction R11 (Price-Series Point-in-Time Integrity)
+
+```markdown
+# AstraQuant — Sprint 3B Slice 3B.3 Final Correction Report (R11)
+Date: 2026-12-15 | Phase: Sprint 3B, Slice 3B.3 correction R11 | Status: STOPPED — AWAITING INDEPENDENT ARCHITECT REVIEW
+R8–R10: confirmed correctly implemented by independent review. Slices 3B.1/3B.2: APPROVED and CLOSED — unchanged.
+Not implemented (not authorized): Slice 3B.4 (Monte Carlo, VaR, Expected Shortfall), API routes, frontend. No new migration; migration 0012 unchanged. Pricing, Greeks and IV behaviour unchanged.
+
+## 0. Input
+R11 — reject future-dated price observations: close_to_close_volatility() and parkinson_volatility() accepted observations timestamped after an optional as_of_utc (look-ahead bias).
+
+## 1. Defect reproduced on the R8–R10 code before fixing
+31 daily closes T0..T0+30d with as_of_utc = T0+20d (and max_staleness = 1 day): close_to_close_volatility -> VALID; parkinson_volatility -> VALID. Both used the 10 observations after the cutoff.
+
+## 2. Correction (backend/app/services/quant/volatility.py)
+- New helper _future_dated_problem(stamps, as_of_utc, label), called in close_to_close_volatility() and parkinson_volatility() right after the timestamp-form checks (aware, strictly increasing) and before price validation, sample size and staleness.
+- When as_of_utc is supplied (already required aware by R8): any ts_utc > as_of_utc -> INVALID_INPUT, reason "FUTURE_DATED_OBSERVATION: <n> observation(s)|bar(s) after as_of_utc=<iso> (look-ahead; not filtered): observation[i] ts_utc=<iso>, ..." (first 5 listed with index + timestamp, then "(+k more)"; count exact). No sigma, no warnings, n_used = 0.
+- Never filtered or removed. ts_utc == as_of_utc permitted. as_of_utc = None: unchanged behaviour.
+- Parameters unchanged -> previously valid inputs keep identical outputs and inputs_sha256 (regression-pinned).
+- Policy stated in the math spec §5.3: all historical price-series calculations enforce point-in-time cutoffs when as_of_utc is provided.
+
+## 3. Files changed
+- backend/app/services/quant/volatility.py (helper + two call sites + module docstring)
+- tests/test_sprint3b3_review_corrections.py (+9 R11 tests; 60 total)
+- docs/SPRINT3B_MATHEMATICAL_SPECIFICATION.md (§5.1 bullet, new §5.3, status), docs/SPRINT3B_TEST_STRATEGY.md (§4 R11 rows, counts, status), docs/SPRINT3B_ARCHITECT_REVIEW.md (§9), docs/ARCHITECT_HANDOFF_REPORT.md (this report), TASKS.md, README.md and docs/SPRINT3B_IMPLEMENTATION_PLAN.md (status lines), for Zip.md (zip name AstraQuant_Sprint3B_Slice3_R11.zip).
+- Unchanged: statistics.py, domain/analytics.py, all 3B.1/3B.2 code and tests, all migrations, API routes, frontend.
+
+## 4. Tests (R11)
+(1) one future close rejected, names observation[30] + timestamp + cutoff; (2) three and ten future closes rejected, not filtered, exact count with "(+5 more)"; (3) one future OHLC bar rejected (bar[29]); (4) four future bars rejected (bar[26..29]); (5) observation exactly at as_of_utc accepted, sigma identical to as_of=None; (6) valid historical dataset: sigma and inputs_sha256 equal the pre-R11 values; (7) staleness + cutoff: stale historical -> DEGRADED STALE_DATA, future with staleness limit -> INVALID_INPUT, fresh -> VALID; (8) naive as_of_utc -> INVALID_INPUT naming as_of_utc; (9) as_of_utc=None unchanged, including a series dated 10 years ahead and rolling windows.
+
+## 5. Verification on the developer machine
+scripts\verify_and_package.cmd, logs\verify_latest.log, run 2026-12-15 23:41–23:43 IST, every step exit code 0.
+- docker compose up -d -> exit 0; docker compose ps -> astraquant_timescaledb Up (healthy), 0.0.0.0:5433->5432
+- uv sync -> Checked 56 packages (no changes)
+- Dev DB: uv run alembic upgrade head -> no pending migrations; uv run alembic current -> 20261215_0012 (head)
+- Fresh disposable TimescaleDB (astraquant_migration_test, Docker-assigned 127.0.0.1:63217, removed afterwards; dev DB untouched): current (none) -> upgrade head base→0001…0011→0012 -> current 20261215_0012 (head) -> downgrade to 20261208_0011 -> upgrade head -> 20261215_0012 (head); psql: PASS ck_macro_rates_benchmark_id, PASS ck_macro_rates_verified_ref, PASS ck_quant_runs_sha256_len
+- Dev DB re-check -> 20261215_0012 (head) unchanged
+- uv run pytest -q -> 425 passed, 1 warning in 28.22s (416 previous + 9 R11; warning is the pre-existing StarletteDeprecationWarning)
+- uv run ruff check . -> All checks passed!
+- uv run mypy backend -> Success: no issues found in 65 source files
+- npm run typecheck -> exit 0; npm run lint -> exit 0; npm test -> 1 file, 7 tests passed; npm run build -> 8/8 static pages
+- Architect ZIP -> D:\Trading\AstraQuant_Sprint3B_Slice3_R11.zip, TOTAL_ENTRIES 155, FORBIDDEN_ENTRIES: 0 (rebuilt by scripts\package_only.cmd after this report was written)
+
+## 6. Requested Next Step
+Independent architect review of Slice 3B.3 (R8–R11 applied). STOP: Slice 3B.4 (Monte Carlo, VaR/ES) and 3B.5 (API routes, frontend) not authorized.
+```
+
+---
+
+## Archive — Sprint 3B Slice 3B.3 Independent Review Corrections R8–R10 Report (confirmed correct)
+
+<details>
+<summary>2026-12-15 — Slice 3B.3 R8–R10 Corrections Report</summary>
 
 ```markdown
 # AstraQuant — Sprint 3B Slice 3B.3 Independent Review Corrections Report (R8–R10)
@@ -53,6 +105,8 @@ scripts\verify_and_package.cmd, logs\verify_latest.log, run 2026-12-15 23:24–2
 ## 6. Requested Next Step
 Independent review of Slice 3B.3 after corrections R8–R10 and the §4 decisions. STOP: Slice 3B.4 (Monte Carlo, VaR/ES) and 3B.5 (API routes, frontend) not authorized.
 ```
+
+</details>
 
 ---
 

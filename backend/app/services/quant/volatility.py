@@ -20,7 +20,9 @@ Public configuration parameters (R8) are validated BEFORE any numerical work: a 
 out-of-range ``periods_per_year``, ``min_returns``/``min_bars``/``min_strikes``/``window``/``step``/
 ``bar_interval_minutes``, a negative ``max_gap``/``max_staleness``/``max_quote_age`` or a naive
 ``as_of_utc`` returns INVALID_INPUT with a reason; it never raises, never yields NaN/Inf and is
-never VALID. IV quotes timestamped after ``as_of_utc`` (R9) are excluded and counted
+never VALID. When ``as_of_utc`` is supplied, close-to-close and Parkinson reject (INVALID_INPUT,
+never filter) any observation with ``ts_utc > as_of_utc`` (R11 point-in-time cutoff; equality is
+allowed). IV quotes timestamped after ``as_of_utc`` (R9) are excluded and counted
 (FUTURE_DATED_QUOTES_EXCLUDED); they never reach a surface point, an interpolation or a spread.
 """
 
@@ -165,6 +167,26 @@ def _validate_timestamps(stamps: Sequence[datetime]) -> str | None:
     return None
 
 
+def _future_dated_problem(
+    stamps: Sequence[datetime], as_of_utc: datetime | None, label: str
+) -> str | None:
+    """R11 point-in-time cutoff: reject (never filter) observations after ``as_of_utc``.
+
+    ``ts_utc == as_of_utc`` is permitted. Requires already-validated aware timestamps.
+    """
+    if as_of_utc is None:
+        return None
+    future = [(i, ts) for i, ts in enumerate(stamps) if ts > as_of_utc]
+    if not future:
+        return None
+    shown = ", ".join(f"{label}[{i}] ts_utc={ts.isoformat()}" for i, ts in future[:5])
+    more = f" (+{len(future) - 5} more)" if len(future) > 5 else ""
+    return (
+        f"FUTURE_DATED_OBSERVATION: {len(future)} {label}(s) after as_of_utc="
+        f"{as_of_utc.isoformat()} (look-ahead; not filtered): {shown}{more}"
+    )
+
+
 def _quality_warnings(
     stamps: Sequence[datetime],
     max_gap: timedelta | None,
@@ -229,6 +251,8 @@ def close_to_close_volatility(
     stamps = [o.ts_utc for o in observations]
     closes = np.array([o.close for o in observations], dtype=float)
     problem = _validate_timestamps(stamps)
+    if problem is None:
+        problem = _future_dated_problem(stamps, as_of_utc, "observation")
     if problem is None and (not np.all(np.isfinite(closes)) or np.any(closes <= 0.0)):
         problem = "closes must be finite and > 0"
     if problem is not None:
@@ -297,6 +321,8 @@ def parkinson_volatility(
         return VolatilityEstimate(status=AnalyticsStatus.INVALID_INPUT, reason=problem, **base)
     stamps = [b.ts_utc for b in bars]
     problem = _validate_timestamps(stamps)
+    if problem is None:
+        problem = _future_dated_problem(stamps, as_of_utc, "bar")
     if problem is None:
         for b in bars:
             vals = (b.open, b.high, b.low, b.close)

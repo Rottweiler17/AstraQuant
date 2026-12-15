@@ -1,6 +1,6 @@
 # AstraQuant — Sprint 3B Verification & Test Strategy (`PROPOSED`)
 
-**Document Status:** Sprint 3B Planning Deliverable. Rows for rates, pricing, Greeks and IV are implemented and approved (Slices 3B.1/3B.2, closed 2026-12-15). Rows for volatility and statistics are implemented in Slice 3B.3 (see §3), with independent-review corrections R8–R10 covered in §4, and are awaiting independent review after corrections. Monte Carlo and VaR/ES rows are not yet authorized.  
+**Document Status:** Sprint 3B Planning Deliverable. Rows for rates, pricing, Greeks and IV are implemented and approved (Slices 3B.1/3B.2, closed 2026-12-15). Rows for volatility and statistics are implemented in Slice 3B.3 (see §3), with independent-review corrections R8–R10 and R11 covered in §4, and are awaiting independent review after corrections. Monte Carlo and VaR/ES rows are not yet authorized.  
 **Rule:** Every mathematical and statistical function must be verified deterministically in `tests/` with explicit reference checks, edge cases, finite-difference checks, and fail-closed tests before any Sprint 3B implementation is signed off.
 
 ---
@@ -52,9 +52,9 @@ All inputs are deterministic (NumPy `PCG64` seeds) or hand-built series with clo
 
 ---
 
-## 4. Slice 3B.3 Independent Review Corrections R8–R10 (`tests/test_sprint3b3_review_corrections.py`, 51 tests incl. parametrized cases)
+## 4. Slice 3B.3 Independent Review Corrections R8–R11 (`tests/test_sprint3b3_review_corrections.py`, 60 tests incl. parametrized cases: 51 for R8–R10, 9 for R11)
 
-The original 34 tests in `tests/test_sprint3b3_volatility_statistics.py` are unchanged and still pass. Full suite: 416 tests (365 + 51).
+The original 34 tests in `tests/test_sprint3b3_volatility_statistics.py` are unchanged and still pass. Full suite: 425 tests (365 + 51 + 9).
 
 | Req. | Verification | Criterion |
 | :--- | :--- | :--- |
@@ -81,4 +81,13 @@ The original 34 tests in `tests/test_sprint3b3_volatility_statistics.py` are unc
 | R10.4 | Bootstrap with N = 20 (< 30); Hurst with N = 200 and `n_boot = 100` | `INSUFFICIENT_SAMPLE`, no bounds |
 | R10.5 | 11 of 100 replicates fail (deterministic injection) | Hurst `DEGRADED`, H preserved, no bounds, `ci_status = UNAVAILABLE`, `ci_n_failed = 11`; boundary: exactly 10 failures keeps a disclosed CI (`ci_status = DEGRADED`) |
 | R10.6 | Successful seeded bootstrap (`n_boot = 100`, seed 11, N = 2048) | `VALID`; H, bounds equal pre-correction values to `rel 1e-12`; `inputs_sha256` identical |
+| R11.1 | One future-dated close (`as_of = obs[29]`, `obs[30]` after it) | `INVALID_INPUT`, reason `FUTURE_DATED_OBSERVATION: 1 observation(s)`, names `observation[30]` and its timestamp and the cutoff; no sigma |
+| R11.2 | Three future-dated closes; ten future-dated closes | `INVALID_INPUT` naming `observation[28..30]`; not filtered (`n_used = 0`); exact count `10` with `(+5 more)` |
+| R11.3 | One future-dated OHLC bar | `INVALID_INPUT`, `1 bar(s)`, names `bar[29]` |
+| R11.4 | Four future-dated OHLC bars | `INVALID_INPUT`, names `bar[26..29]` |
+| R11.5 | Last observation exactly at `as_of_utc` (with `max_staleness = 0`) | `VALID`; sigma identical to the `as_of_utc = None` result |
+| R11.6 | Historical series with `as_of` after the last observation | `VALID`; sigma and `inputs_sha256` equal the pre-R11 values (`rel 1e-12` / exact) |
+| R11.7 | Stale-but-historical → `DEGRADED STALE_DATA`; future-dated with a staleness limit → `INVALID_INPUT` (no warnings); fresh → `VALID` | exact status |
+| R11.8 | Naive `as_of_utc` inside the series range | `INVALID_INPUT` naming `as_of_utc` (not a future-date reason) |
+| R11.9 | `as_of_utc = None`, including a series shifted 10 years into the future; rolling windows | `VALID`, unchanged sigma and hash |
 

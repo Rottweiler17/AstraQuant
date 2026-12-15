@@ -1,7 +1,7 @@
 # TASKS.md — AstraQuant Implementation Roadmap & Sprint Tracker
 
-**Current Phase:** Sprint 3B — Slices 3B.1 & 3B.2 **APPROVED and CLOSED** (2026-12-15); Slice 3B.3 (volatility analytics & statistical/Hurst engine) **implemented; independent-review corrections R8–R10 applied; awaiting independent review after corrections**  
-**Gate Status:** **STOPPED AFTER SLICE 3B.3 CORRECTIONS R8–R10** *(Slices 3B.4 (Monte Carlo, VaR/ES) and 3B.5 (API routes, frontend) are NOT authorized. No real RBI/FBIL rate ingestion. No live execution.)*  
+**Current Phase:** Sprint 3B — Slices 3B.1 & 3B.2 **APPROVED and CLOSED** (2026-12-15); Slice 3B.3 (volatility analytics & statistical/Hurst engine) **implemented; independent-review corrections R8–R10 and R11 applied; awaiting independent architect review**  
+**Gate Status:** **STOPPED AFTER SLICE 3B.3 CORRECTION R11** *(Slices 3B.4 (Monte Carlo, VaR/ES) and 3B.5 (API routes, frontend) are NOT authorized. No real RBI/FBIL rate ingestion. No live execution.)*  
 **Authoritative Architecture:** [docs/MASTER_ARCHITECTURE.md](docs/MASTER_ARCHITECTURE.md)
 
 ---
@@ -78,13 +78,13 @@
 
 ---
 
-## Sprint 3B: Quantitative Core & Volatility/Greeks Engine *(Slices 3B.1/3B.2 APPROVED & CLOSED — Slice 3B.3 Implemented + R8–R10 Corrections, Awaiting Independent Review After Corrections)*
+## Sprint 3B: Quantitative Core & Volatility/Greeks Engine *(Slices 3B.1/3B.2 APPROVED & CLOSED — Slice 3B.3 Implemented + R8–R11 Corrections, Awaiting Independent Review)*
 
 **Status summary:**
 - Planning: completed (math spec, rate research, ADR-006/007, plan, API contracts, test strategy).
 - Slices 3B.1 & 3B.2: implemented; Independent Review Round 1 corrections IR1–IR5 applied (2026-12-15).
 - Slices 3B.1 & 3B.2: **APPROVED and CLOSED** by the independent architect (2026-12-15, `AstraQuant_Sprint3B_Slice1-2_R6.zip`; decision points (a) and (b) accepted). Approved baseline — not to be refactored.
-- Slice 3B.3: **authorized and implemented**; independent review found R8–R10; corrections applied; **awaiting independent review after corrections**.
+- Slice 3B.3: **authorized and implemented**; independent review found R8–R10 (applied, confirmed correct) and R11 (applied); **awaiting independent architect review**.
 - Slices 3B.4–3B.5: **not authorized**.
 
 **Planning deliverables:**
@@ -123,7 +123,11 @@
   - `domain/analytics.py`: warnings `FUTURE_DATED_QUOTES_EXCLUDED`, `BOOTSTRAP_CI_UNAVAILABLE`; `HurstEstimate.ci_status`/`ci_reason`/`ci_n_failed`.
   - `tests/test_sprint3b3_review_corrections.py` (51 tests); original 34 3B.3 tests unchanged; full suite `416 passed`.
   - Docs: math spec §5.2/§6.2, test strategy §4, architect review §8, implementation plan, README, handoff report.
-- [ ] **GATE:** Independent architect review of Slice 3B.3 (after R8–R10 corrections) & authorization for Slice 3B.4.
+- [x] Independent review confirmed R8–R10; final correction R11 requested (2026-12-15).
+- [x] **R11 — price-series point-in-time integrity** (`volatility.py` only): when `as_of_utc` is supplied, `close_to_close_volatility()` and `parkinson_volatility()` reject any observation with `ts_utc > as_of_utc` as `INVALID_INPUT` naming each offending index and timestamp (never filtered); `ts_utc == as_of_utc` allowed; `as_of_utc=None` unchanged; valid-input outputs and hashes unchanged. All historical price-series calculations now enforce point-in-time cutoffs when `as_of_utc` is provided.
+  - 9 new tests in `tests/test_sprint3b3_review_corrections.py` (60 total); full suite `425 passed`.
+  - Docs: math spec §5.3, test strategy §4 (R11 rows), architect review §9, handoff report.
+- [ ] **GATE:** Independent architect review of Slice 3B.3 (after R11) & authorization for Slice 3B.4.
 - [ ] Slice 3B.4: `monte_carlo.py` (PCG64 GBM/MJD/block bootstrap), `risk_metrics.py` (Hist/Normal/t/MC VaR-ES + Kupiec/Christoffersen)
 - [ ] Slice 3B.5: `/api/v1/quant/*` read-only routes + frontend IV/Greeks/risk provenance panel
 - [x] Live PostgreSQL/TimescaleDB: `uv run alembic current` -> `20261215_0012 (head)` on the local Docker database (`astraquant_timescaledb`, healthy), verified 2026-12-15 via `scripts/verify_and_package.cmd`.
