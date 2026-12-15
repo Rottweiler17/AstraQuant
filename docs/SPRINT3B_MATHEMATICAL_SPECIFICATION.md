@@ -1,6 +1,6 @@
 # AstraQuant — Sprint 3B Mathematical Specification
 
-**Document Status:** Sprint 3B Planning Deliverable — planning completed; Slices 3B.1/3B.2 implemented and awaiting independent architect approval (see `docs/SPRINT3B_ARCHITECT_REVIEW.md`). Implemented deviations: IV solver uses `xtol=1e-14`, `rtol=4·eps` and residual ≤ `max(1e-6, 1e-12·max(F,K))` INR (PR1); non-identifiable prices return `OUT_OF_BOUNDS` (PR2); dust clamp `64·eps·max(F,K)` (PR3); BSM requires explicit `dividend_yield` (IR3); results on UNVERIFIED or term-proxy rates are `DEGRADED` with explicit warnings (IR1, R6).  
+**Document Status:** Sprint 3B Planning Deliverable — planning completed; Slices 3B.1/3B.2 implemented and awaiting independent architect approval (see `docs/SPRINT3B_ARCHITECT_REVIEW.md`). Implemented deviations: IV solver uses `xtol=1e-14`, `rtol=4·eps` and residual ≤ `max(1e-6, 1e-12·max(F,K))` INR (PR1); non-identifiable prices return `OUT_OF_BOUNDS` (PR2); dust clamp `64·eps·max(F,K)` (PR3); BSM requires explicit `dividend_yield` (IR3); results on UNVERIFIED or term-proxy rates are `DEGRADED` with explicit warnings (IR1, R6). Slices 3B.1/3B.2 APPROVED and CLOSED (2026-12-15). Slice 3B.3 (volatility §5, statistics §6) implemented — see §5.1 and §6.1 — with independent-review corrections R8–R10 (§5.2, §6.2) applied, **awaiting independent review after corrections**; §7–§8 (Monte Carlo, VaR/ES) not authorized.  
 **Authoritative References:** `docs/RESEARCH_METHODOLOGY.md`, `docs/SPRINT3B_REFERENCE_RATE_RESEARCH.md`  
 **Scope:** Exact Formulas, Conventions, Domains, Numerical Methods, Edge Cases & Tolerances for All 8 Sprint 3B Capabilities (`calculation_version = "S3B_PLAN_V1"`)  
 
@@ -106,6 +106,41 @@
 
 ---
 
+### 5.1 Slice 3B.3 Implementation Notes (`backend/app/services/quant/volatility.py`, 2026-12-15)
+
+- **Units & time basis:** every `VolatilityEstimate` reports `sigma_per_period` (decimal std per observation), `sigma_annualized = sqrt(periods_per_year) · sigma_per_period`, `periods_per_year` and a `time_basis` label (default `TRADING_252`). Intraday RV: `sigma = sqrt(252 · RV_d)`. IV surface time: ACT/365F calendar seconds.
+- **Minimum samples:** close-to-close ≥ 20 returns; Parkinson ≥ 20 bars; rolling windows ≥ 20 returns (window = returns, `window + 1` closes, each window an independent estimate); RV coverage ≥ 0.90 → `VALID`, 0.50–0.90 → `DEGRADED` (`INCOMPLETE_SESSION_COVERAGE`), < 0.50 → `INSUFFICIENT_SAMPLE`.
+- **Fail-closed inputs:** non-finite / non-positive prices, naive or non-increasing timestamps, inconsistent OHLC (`H ≥ max(O,C) ≥ min(O,C) ≥ L > 0`), bars outside 09:15–15:30 IST or off the bar grid → `INVALID_INPUT`. Nothing is dropped silently.
+- **Gaps & staleness:** consecutive observations further apart than `max_gap` (default 5 days) → `DEGRADED` (`DATA_GAP`); last observation older than `max_staleness` before `as_of_utc` → `DEGRADED` (`STALE_DATA`). `H == L` bars → `DEGRADED` (`ZERO_RANGE_BARS`). Parkinson always carries the downward-bias disclosure.
+- **RV:** bars keyed by UTC start time on a grid anchored at 09:15 IST; in-session returns only; the overnight return `ln(first_close / previous_session_close)` is reported separately (`overnight_log_return`) and never enters `RV_d`.
+- **IV surface:** `build_iv_surface()` assembles observed points per `(expiry, contract_type)` from approved-solver outputs (`IVQuote`): only `VALID`/`DEGRADED` IVs are used (DEGRADED ones keep `DEGRADED_SOURCE_IV`); stale quotes (`max_quote_age`, default 5 min) and unusable IVs are excluded *and counted* (`n_excluded`, warnings); `< 3` usable strikes → slice `UNAVAILABLE` (`SPARSE_CHAIN`); expired slice → `UNAVAILABLE`; duplicate strikes → `INVALID_INPUT`. Each point has `log_moneyness = ln(K/F)`, `source = OBSERVED|INTERPOLATED`, `is_inferred`, `method`. Put-call IV spreads are reported at strikes observed on both sides. `interpolate_smile()` is linear in log-moneyness strictly inside `[k_min, k_max]` (`INTERIOR_LINEAR_LOG_M`); outside → `UNAVAILABLE` with reason `UNAVAILABLE_OUTSIDE_SUPPORT`. PCHIP is not implemented. **No cross-maturity interpolation:** `surface_lookup()` on an unobserved expiry → `UNAVAILABLE` (`NO_OBSERVED_EXPIRY_NO_CROSS_MATURITY_INTERPOLATION`).
+- **Reproducibility:** every result carries `AnalyticsProvenance` (`calculation_version = "S3B_ANALYTICS_V1"`, estimator, all parameters, `inputs_sha256` over canonical JSON of version + estimator + parameters + data, `n_input`, `n_used`).
+
+### 5.2 Independent Review Corrections R8–R9 (`volatility.py`, 2026-12-15)
+
+**R8 — public parameter validation (before any numerical work).** Every public configuration parameter is validated first; a violation returns `INVALID_INPUT` with a reason naming the parameter. No uncaught exception, no NaN/Inf output, never `VALID`.
+
+| Function | Parameter | Valid domain |
+| :--- | :--- | :--- |
+| `close_to_close_volatility`, `parkinson_volatility`, `intraday_realized_volatility`, `rolling_close_to_close_volatility` | `periods_per_year` | real, finite, `> 0` (bool rejected) |
+| `close_to_close_volatility` | `min_returns` | integer `≥ 2` (sample std with `ddof=1` needs 2 returns) |
+| `parkinson_volatility` | `min_bars` | integer `≥ 1` |
+| `build_iv_surface` | `min_strikes` | integer `≥ 1` |
+| `build_iv_surface` | `max_quote_age` | `timedelta ≥ 0` (0 = only quotes stamped exactly at `as_of_utc`) |
+| close-to-close, Parkinson, rolling | `max_gap` | `None` or `timedelta ≥ 0` |
+| close-to-close, Parkinson | `max_staleness` | `None` or `timedelta ≥ 0` |
+| close-to-close, Parkinson (optional); `build_iv_surface` (required) | `as_of_utc` | timezone-aware `datetime`, validated before any comparison (a naive value is rejected even when `max_staleness` is `None`) |
+| close-to-close, Parkinson, rolling | `time_basis` | non-empty string |
+| `rolling_close_to_close_volatility` | `window`, `step` | integers, `window ≥ 20`, `step ≥ 1` |
+| `intraday_realized_volatility` | `bar_interval_minutes` | positive integer dividing 375 |
+| `intraday_realized_volatility` | `previous_session_close` | `None` or finite `> 0` |
+
+Provenance parameters echo invalid values (non-numeric ones as `"INVALID:<repr>"`) so a rejected call is still hashable and reproducible. For valid inputs the parameter dictionary — and therefore every `inputs_sha256` — is byte-identical to the pre-correction implementation (pinned by regression tests).
+
+**R9 — point-in-time IV surface (no look-ahead).** `build_iv_surface()` requires timezone-aware `as_of_utc`, `expiry_ts_utc` and `quote_ts_utc`; a naive timestamp on any quote makes the whole surface `INVALID_INPUT` with the offending quote index (`quote[i] …`), never a partial surface. Within each `(expiry, contract_type)` group, quotes are classified in this order: (1) **future-dated** `quote_ts_utc > as_of_utc` → excluded, `FUTURE_DATED_QUOTES_EXCLUDED`; (2) stale `as_of_utc − quote_ts_utc > max_quote_age` → `STALE_QUOTES_EXCLUDED`; (3) unusable solver status / IV / forward / strike → `UNUSABLE_IV_EXCLUDED`. All three are counted in `n_excluded`. Exclusion happens **before** strike de-duplication, point construction, smile support (`k_min`, `k_max`), interpolation and put-call spreads, so a future quote can neither add a point, replace or duplicate a historical strike, widen the support, nor pair into a put-call spread. A slice with excluded future quotes is `DEGRADED` (not invalidated) if enough historical strikes remain, otherwise `UNAVAILABLE` (`SPARSE_CHAIN`). A quote stamped exactly at `as_of_utc` is not future-dated. `inputs_sha256` still covers every supplied quote (excluded ones included) and is deterministic; `n_used` counts only points in usable slices.
+
+---
+
 ## 6. Statistical Analytics & Hurst Exponent (`PROPOSED`)
 
 1. **Returns & Distributional Stats:** Arithmetic vs. Log returns clearly distinguished. Mandatory reporting of `n`, `mean`, `std`, `skewness`, `excess_kurtosis`, **Jarque-Bera** ($p$-value), and **Ljung-Box Q** autocorrelation ($\text{lags } \in \{1, 5, 10\}$).
@@ -114,6 +149,29 @@
    - **Detrended Fluctuation Analysis (DFA)** (primary, order-1 linear detrending across log-spaced box sizes $n \in [10, \lfloor N/4 \rfloor]$) and **Rescaled Range (R/S)** (secondary historical comparison).
    - Accompanied by **Stationary Bootstrap Confidence Intervals** (seeded, e.g., $B = 500$ resamples) and **Lo-MacKinlay Variance Ratio** statistics ($VR(q)$).
    - **Minimum Sample Guard:** $N < 256$ -> `INSUFFICIENT_SAMPLE_UNAVAILABLE`; $256 \le N < 512$ -> `LOW_CONFIDENCE` warning. Explicitly tagged as a **descriptive scaling/regime metric — NEVER a standalone trading forecast or entry trigger**.
+
+---
+
+### 6.1 Slice 3B.3 Implementation Notes (`backend/app/services/quant/statistics.py`, 2026-12-15)
+
+- **Inputs** are returns/increments with an explicit `ReturnType` (`LOG` / `ARITHMETIC`); NaN/Inf → `INVALID_INPUT`; zero variance → `INVALID_INPUT`.
+- **Moments:** `mean`, `std (ddof=1)`, bias-corrected skewness `G1 = sqrt(n(n−1))/(n−2) · g1` and excess kurtosis `G2 = (n−1)/((n−2)(n−3)) · ((n+1) g2 + 6)`; **Jarque–Bera** `JB = n/6 · (g1² + g2²/4)` with *biased* `g1, g2`, p from χ²(2). Minimum `n = 30`.
+- **ACF / Ljung–Box:** unadjusted sample ACF; `Q(h) = n(n+2) Σ_{k≤h} ρ_k²/(n−k)` at lags (1, 5, 10) by default; requires `n ≥ max(30, max_lag + 2)`.
+- **ADF / KPSS:** ADF regression `'c'`, autolag AIC (H0 unit root); KPSS regression `'c'`, `nlags='auto'` (H0 level stationarity). statsmodels truncates KPSS p-values to [0.01, 0.10]; this is reported explicitly as `kpss_pvalue_bound` (`AT_LEAST` / `AT_MOST`), not as an exact p-value. Minimum `n = 30`.
+- **DFA (primary Hurst) — integration order:** the input increments `x_t` are integrated **once** into the profile `Y_k = Σ_{t≤k}(x_t − x̄)`; boxes of size `n` (unique integer, log-spaced, 20 requested scales on `[10, ⌊N/4⌋]`) are cut from **both ends**; order-1 (linear) detrending; `F(n)` = RMS residual; `H` = OLS slope of `log F(n)` on `log n`; fit `R²` reported (`< 0.90` → `DEGRADED` `POOR_SCALING_FIT`). For returns (fGn-like) `H` is the Hurst exponent; passing price **levels** double-integrates and yields `α ≈ H + 1` (~1.5 for a random walk) — callers must pass increments (disclosure `DFA_INPUT_IS_INCREMENTS_INTEGRATED_ONCE`).
+- **R/S (secondary):** classic rescaled range on non-overlapping forward boxes over the same scales (population std per box); disclosed as upward-biased in small samples.
+- **Sample guards (both methods):** `N < 256` → `INSUFFICIENT_SAMPLE` (no H); `256 ≤ N < 512` → `DEGRADED` (`LOW_CONFIDENCE_SAMPLE`); `N ≥ 512` eligible for `VALID`.
+- **Variance ratio:** Lo–MacKinlay overlapping `VR(q)` with bias-corrected variances; `z = (VR−1)/sqrt(φ)`, `φ = 2(2q−1)(q−1)/(3qn)`; heteroskedasticity-robust `z* = sqrt(n)(VR−1)/sqrt(θ)`, `θ = Σ_j [2(q−j)/q]² δ_j`, `δ_j = n Σ(x_t−μ)²(x_{t−j}−μ)² / [Σ(x_t−μ)²]²`. Requires `q ≥ 2`, `n ≥ max(30, 4q)`.
+- **Bootstrap CIs:** Politis–Romano stationary bootstrap, geometric block lengths with mean `⌈N^{1/3}⌉` unless specified, NumPy `PCG64(seed)`, percentile interval; failed replicates are counted (`n_failed`); `> 10 %` failures → `UNAVAILABLE`, any failure → `DEGRADED`. Hurst CIs are disclosed as preserving only block-scale dependence (so they are biased toward 0.5 for long-memory series).
+- **Interpretation (unchanged by R10):** every Hurst / variance-ratio result carries the disclosure `HURST_IS_DESCRIPTIVE_NOT_A_DIRECTIONAL_OR_MEAN_REVERSION_SIGNAL`. No estimator output is a forecast, trading signal or entry trigger.
+
+### 6.2 Independent Review Correction R10 (`statistics.py`, 2026-12-15) — Hurst bootstrap status propagation
+
+- **Up-front validation (`INVALID_INPUT`, no point estimate, no CI):** `n_boot` integer `≥ 0` (`0` = no CI requested; when `> 0` it must be `≥ 50`); `ci_level` finite with `0 < ci_level < 1` (validated even when `n_boot = 0`); `mean_block_length` `None` (auto `⌈N^{1/3}⌉`) or finite `≥ 1`; `seed` integer `≥ 0`; `min_box` integer `≥ 4`; `n_scales` integer `≥ 4`; `max_box` integer. `stationary_bootstrap_ci()` applies the same bootstrap checks (finite block length and non-negative seed added) and returns `UNAVAILABLE` instead of raising when the statistic fails or is non-finite on the full sample.
+- **Propagation:** `HurstEstimate` gains `ci_status`, `ci_reason`, `ci_n_failed`. When a requested CI returns `INVALID_INPUT`, `INSUFFICIENT_SAMPLE` or `UNAVAILABLE` (e.g. `> 10 %` failed replicates, `MAX_BOOTSTRAP_FAILURE_FRACTION = 0.10`), the Hurst point estimate is **kept**, `ci_lower`, `ci_upper` and `ci_level` are **`None`**, the status is **`DEGRADED`** with `BOOTSTRAP_CI_UNAVAILABLE` (plus `BOOTSTRAP_FAILURES` when replicates failed) and `reason = "bootstrap CI <STATUS>: <bootstrap reason>"`. It is never `VALID`.
+- **Partial failures (≤ 10 %):** the CI is exposed, `ci_status = DEGRADED`, Hurst status `DEGRADED` with `BOOTSTRAP_FAILURES` (unchanged rule).
+- **Success:** `ci_status = VALID`; bounds, `ci_level` and `inputs_sha256` are bit-identical to the pre-correction implementation for the same data and seed (pinned by a regression test). `ci_level` is populated only when bounds are exposed.
+
 
 ---
 

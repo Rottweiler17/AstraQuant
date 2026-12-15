@@ -6,7 +6,7 @@ Run the following PowerShell script from the repository root (`D:\Trading\AstraQ
 $ErrorActionPreference = "Stop"
 
 $sourceRoot = (Resolve-Path "D:\Trading\AstraQuant").Path
-$destZip    = "D:\Trading\AstraQuant_Sprint3B_Slice1-2_R6.zip"
+$destZip    = "D:\Trading\AstraQuant_Sprint3B_Slice3_R10.zip"
 $destZipFull = [System.IO.Path]::GetFullPath($destZip)
 
 # Directories excluded at ANY depth (never descended into)
@@ -199,7 +199,12 @@ try {
         "tests/test_sprint3b_rates_and_migration.py",
         "tests/test_sprint3b_pricing_greeks_iv.py",
         "scripts/verify_and_package.cmd",
-        "scripts/sql/pg_fresh_migration_checks.sql"
+        "scripts/sql/pg_fresh_migration_checks.sql",
+        "backend/app/domain/analytics.py",
+        "backend/app/services/quant/volatility.py",
+        "backend/app/services/quant/statistics.py",
+        "tests/test_sprint3b3_volatility_statistics.py",
+        "tests/test_sprint3b3_review_corrections.py"
     )
     foreach ($req in $required) {
         if ($entries -notcontains $req) {

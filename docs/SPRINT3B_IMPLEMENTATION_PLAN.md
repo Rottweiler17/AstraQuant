@@ -1,9 +1,9 @@
 # AstraQuant — Sprint 3B Implementation Plan
 
-**Document Status:** Sprint 3B Planning Deliverable — planning completed. Slices 3B.1 and 3B.2 are **implemented** (with Independent Review Round 1 corrections) and **awaiting independent architect approval**. Slices 3B.3–3B.5 are **not authorized**.  
+**Document Status:** Sprint 3B Planning Deliverable — planning completed. Slices 3B.1 and 3B.2 are **APPROVED and CLOSED** (2026-12-15). Slice 3B.3 is **implemented, with independent-review corrections R8–R10 applied, awaiting independent review after corrections**. Slices 3B.4–3B.5 are **not authorized**.  
 **Scope:** Backend Module Layout, Dependencies, Service Boundaries, Storage Justification, Caching, Provenance & Delivery Sequence  
 
-> **Implementation status (2026-12-15):** `numpy`, `scipy`, `statsmodels` are installed and locked; migration `20261215_0012` exists; `domain/quant.py` and `services/quant/{rates,pricing,greeks,iv_solver,valuation}.py` are implemented and tested. `volatility.py`, `statistics.py`, `monte_carlo.py`, `risk_metrics.py`, `facade.py` and `api/v1/quant.py` are **not** implemented.
+> **Implementation status (2026-12-15):** `numpy`, `scipy`, `statsmodels` are installed and locked; migration `20261215_0012` exists; `domain/quant.py` and `services/quant/{rates,pricing,greeks,iv_solver,valuation}.py` are implemented and tested. Slice 3B.3 adds `domain/analytics.py`, `services/quant/volatility.py` and `services/quant/statistics.py` (no migration: analytics are pure in-memory computations; `quant_calculation_runs` from 0012 remains available for future replay caching). `monte_carlo.py`, `risk_metrics.py`, `facade.py` and `api/v1/quant.py` are **not** implemented.
 
 ---
 

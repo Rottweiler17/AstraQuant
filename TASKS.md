@@ -1,7 +1,7 @@
 # TASKS.md — AstraQuant Implementation Roadmap & Sprint Tracker
 
-**Current Phase:** Sprint 3B — Planning completed; Slices 3B.1 & 3B.2 implemented; Independent Review corrections Round 1 (IR1–IR5) and Round 2 (R6–R7) applied; **awaiting independent architect approval**  
-**Gate Status:** **STOPPED AFTER SLICE 3B.2 CORRECTIONS** *(Slices 3B.3–3B.5 are NOT authorized. No real RBI/FBIL rate ingestion. Wait for independent architect review.)*  
+**Current Phase:** Sprint 3B — Slices 3B.1 & 3B.2 **APPROVED and CLOSED** (2026-12-15); Slice 3B.3 (volatility analytics & statistical/Hurst engine) **implemented; independent-review corrections R8–R10 applied; awaiting independent review after corrections**  
+**Gate Status:** **STOPPED AFTER SLICE 3B.3 CORRECTIONS R8–R10** *(Slices 3B.4 (Monte Carlo, VaR/ES) and 3B.5 (API routes, frontend) are NOT authorized. No real RBI/FBIL rate ingestion. No live execution.)*  
 **Authoritative Architecture:** [docs/MASTER_ARCHITECTURE.md](docs/MASTER_ARCHITECTURE.md)
 
 ---
@@ -78,13 +78,14 @@
 
 ---
 
-## Sprint 3B: Quantitative Core & Volatility/Greeks Engine *(Planning Completed — Slices 3B.1/3B.2 Implemented & Corrected — Awaiting Independent Approval)*
+## Sprint 3B: Quantitative Core & Volatility/Greeks Engine *(Slices 3B.1/3B.2 APPROVED & CLOSED — Slice 3B.3 Implemented + R8–R10 Corrections, Awaiting Independent Review After Corrections)*
 
 **Status summary:**
 - Planning: completed (math spec, rate research, ADR-006/007, plan, API contracts, test strategy).
 - Slices 3B.1 & 3B.2: implemented; Independent Review Round 1 corrections IR1–IR5 applied (2026-12-15).
-- Slices 3B.1 & 3B.2: **awaiting independent architect approval** (the implementer's own pre-implementation review in `docs/SPRINT3B_ARCHITECT_REVIEW.md` is not an independent approval).
-- Slices 3B.3–3B.5: **not authorized**.
+- Slices 3B.1 & 3B.2: **APPROVED and CLOSED** by the independent architect (2026-12-15, `AstraQuant_Sprint3B_Slice1-2_R6.zip`; decision points (a) and (b) accepted). Approved baseline — not to be refactored.
+- Slice 3B.3: **authorized and implemented**; independent review found R8–R10; corrections applied; **awaiting independent review after corrections**.
+- Slices 3B.4–3B.5: **not authorized**.
 
 **Planning deliverables:**
 - [x] Primary-source reference-rate research & discounting methodology (`docs/SPRINT3B_REFERENCE_RATE_RESEARCH.md`, `ADR-006`, `docs/REFERENCE_REGISTER.md` `REF-RATE-001`..`003`) covering RBI 91-Day T-Bill & FBIL Overnight MIBOR (incl. Press Release `7/2025-26` effective `2025-08-04` and FBIL Benchmarks License Agreement gate)
@@ -107,8 +108,22 @@
   - R7: ADR-006, rate research, API contracts, implementation plan, review, handoff report, TASKS, README: no universal default benchmark; explicit policy per experiment; benchmark-specific term matching; VERIFIED provenance ≠ maturity suitability; no silent interpolation/substitution.
 - [x] Tests after Round 2: `test_sprint3b_rates_and_migration.py` (39), `test_sprint3b_pricing_greeks_iv.py` (227); full suite `331 passed`.
 - [x] Fresh PostgreSQL/TimescaleDB migration test on a disposable container (`scripts/verify_and_package.cmd`), existing dev database untouched.
-- [ ] **GATE:** Independent architect approval of Slices 3B.1/3B.2 & authorization for Slice 3B.3 (volatility & statistics/Hurst).
-- [ ] Slice 3B.3: `volatility.py` (CC, Parkinson, intraday RV, no-extrapolation IV surface), `statistics.py` (moments, Ljung-Box, ADF/KPSS, DFA on increments per R6, R/S, bootstrap CI)
+- [x] **GATE:** Independent architect approval of Slices 3B.1/3B.2 (APPROVED and CLOSED 2026-12-15) & authorization for Slice 3B.3.
+- [x] **Slice 3B.3 — Volatility Analytics & Statistical/Hurst Engine** (no migration, no API routes, no frontend):
+  - `backend/app/domain/analytics.py`: `AnalyticsStatus` (`VALID`/`DEGRADED`/`INSUFFICIENT_SAMPLE`/`INVALID_INPUT`/`UNAVAILABLE`), `AnalyticsWarning`, `AnalyticsDisclosure`, `AnalyticsProvenance` (`S3B_ANALYTICS_V1`, estimator parameters, `inputs_sha256`), result contracts.
+  - `backend/app/services/quant/volatility.py`: close-to-close, Parkinson, rolling close-to-close, intraday realized volatility (overnight excluded and reported separately), observed IV surface per (expiry, contract type) with log-moneyness, put-call IV spread, interior-only linear interpolation in log-moneyness, no wing extrapolation, no cross-maturity interpolation, sparse/stale/unusable-quote handling.
+  - `backend/app/services/quant/statistics.py`: moments + Jarque–Bera, ACF + Ljung–Box, ADF + KPSS (explicit KPSS p-value bound), DFA Hurst (increments integrated once, documented), R/S Hurst, Lo–MacKinlay variance ratio, seeded stationary-bootstrap CIs; sample-size and reliability statuses; descriptive-only disclosures.
+  - `tests/test_sprint3b3_volatility_statistics.py` (34 tests); full suite `365 passed`.
+  - Docs: `SPRINT3B_MATHEMATICAL_SPECIFICATION.md` §5.1/§6.1, `SPRINT3B_TEST_STRATEGY.md` §3, `SPRINT3B_ARCHITECT_REVIEW.md` §7, `ARCHITECT_HANDOFF_REPORT.md`.
+- [x] Independent review of `AstraQuant_Sprint3B_Slice3.zip` → corrections R8–R10 (2026-12-15).
+- [x] **Slice 3B.3 review corrections R8–R10** (no migration, no API routes, no frontend, approved 3B.1/3B.2 code and migration 0012 untouched):
+  - R8 `volatility.py`: all public configuration parameters validated before numerical work (`periods_per_year` finite > 0 in close-to-close, Parkinson, intraday RV and rolling; `min_returns ≥ 2`; `min_bars ≥ 1`; `min_strikes ≥ 1`; `max_quote_age ≥ 0`; `max_gap`/`max_staleness ≥ 0` when supplied; aware `as_of_utc`; `window`, `step`, `bar_interval_minutes`, `previous_session_close`, `time_basis`) → `INVALID_INPUT` with reason; never an exception, NaN/Inf or `VALID`.
+  - R9 `volatility.py`: `build_iv_surface()` requires aware `as_of_utc`/`expiry_ts_utc`/`quote_ts_utc` (else `INVALID_INPUT`); quotes with `quote_ts_utc > as_of_utc` excluded before points/interpolation/spreads, counted in `n_excluded`, warning `FUTURE_DATED_QUOTES_EXCLUDED`; hashes unchanged.
+  - R10 `statistics.py`: `hurst_exponent()` validates `n_boot`, `ci_level`, `mean_block_length`, `seed`, scale parameters; BootstrapCI `INVALID_INPUT`/`INSUFFICIENT_SAMPLE`/`UNAVAILABLE` propagate via `ci_status`/`ci_reason`/`ci_n_failed`; failed CI → point estimate kept, no bounds, `DEGRADED` + `BOOTSTRAP_CI_UNAVAILABLE`.
+  - `domain/analytics.py`: warnings `FUTURE_DATED_QUOTES_EXCLUDED`, `BOOTSTRAP_CI_UNAVAILABLE`; `HurstEstimate.ci_status`/`ci_reason`/`ci_n_failed`.
+  - `tests/test_sprint3b3_review_corrections.py` (51 tests); original 34 3B.3 tests unchanged; full suite `416 passed`.
+  - Docs: math spec §5.2/§6.2, test strategy §4, architect review §8, implementation plan, README, handoff report.
+- [ ] **GATE:** Independent architect review of Slice 3B.3 (after R8–R10 corrections) & authorization for Slice 3B.4.
 - [ ] Slice 3B.4: `monte_carlo.py` (PCG64 GBM/MJD/block bootstrap), `risk_metrics.py` (Hist/Normal/t/MC VaR-ES + Kupiec/Christoffersen)
 - [ ] Slice 3B.5: `/api/v1/quant/*` read-only routes + frontend IV/Greeks/risk provenance panel
 - [x] Live PostgreSQL/TimescaleDB: `uv run alembic current` -> `20261215_0012 (head)` on the local Docker database (`astraquant_timescaledb`, healthy), verified 2026-12-15 via `scripts/verify_and_package.cmd`.

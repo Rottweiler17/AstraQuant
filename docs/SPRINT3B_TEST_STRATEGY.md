@@ -1,6 +1,6 @@
 # AstraQuant — Sprint 3B Verification & Test Strategy (`PROPOSED`)
 
-**Document Status:** Sprint 3B Planning Deliverable (`PROPOSED`)  
+**Document Status:** Sprint 3B Planning Deliverable. Rows for rates, pricing, Greeks and IV are implemented and approved (Slices 3B.1/3B.2, closed 2026-12-15). Rows for volatility and statistics are implemented in Slice 3B.3 (see §3), with independent-review corrections R8–R10 covered in §4, and are awaiting independent review after corrections. Monte Carlo and VaR/ES rows are not yet authorized.  
 **Rule:** Every mathematical and statistical function must be verified deterministically in `tests/` with explicit reference checks, edge cases, finite-difference checks, and fail-closed tests before any Sprint 3B implementation is signed off.
 
 ---
@@ -24,3 +24,61 @@
 ## 2. Fail-Closed Integration Verification
 
 - Test FastAPI `/api/v1/quant/*` endpoints enforce `ProviderEntitlement` (`FBIL` denied -> `422`), `DataCapabilityProfile` (`option_chain_available=False` -> `422`), `DataQualityEvent` (`OPEN SEQ_GAP` -> explicit `GAP_AFFECTED` / blocked), and zero live broker / execution endpoints remain intact (`tests/test_virtual_only_isolation.py`).
+
+---
+
+## 3. Slice 3B.3 Implemented Test Coverage (`tests/test_sprint3b3_volatility_statistics.py`, 34 tests)
+
+All inputs are deterministic (NumPy `PCG64` seeds) or hand-built series with closed-form references computed independently inside the tests.
+
+| Area | Verification | Tolerance / Criterion |
+| :--- | :--- | :--- |
+| Close-to-close | Alternating ±a returns → `a·sqrt(n/(n−1))`; random series vs `np.std(ddof=1)`; explicit `periods_per_year`/`time_basis` | `1e-12` |
+| Close-to-close guards | `< 20` returns → `INSUFFICIENT_SAMPLE`; NaN, ≤ 0, unordered, naive timestamps, bad `periods_per_year` → `INVALID_INPUT`; gap → `DEGRADED DATA_GAP`; stale → `DEGRADED STALE_DATA` (value kept) | exact status |
+| Rolling | Each window equals an independent close-to-close estimate on the same slice; window/step guards | `1e-15` |
+| Parkinson | Constant range → `ln(H/L)/sqrt(4 ln 2)`; fine-grid GBM (σ = 0.20) recovers σ ∈ (0.17, 0.20) (downward bias disclosed); inconsistent/non-positive OHLC → `INVALID_INPUT`; `H == L` → `DEGRADED ZERO_RANGE_BARS` | `1e-14` / band |
+| Realized vol | 75 × 5-min bars: `RV = 74e-6`, `sigma = sqrt(252·RV)`, overnight `ln(105/100)` separate and excluded; coverage 0.8 → `DEGRADED`, 0.4 → `INSUFFICIENT_SAMPLE`; out-of-session, off-grid, non-divisor interval → `INVALID_INPUT` | `1e-15` |
+| IV surface | Observed grid, `ln(K/F)`, put-call spreads; interior interpolation linear in log-moneyness and tagged `INTERPOLATED/is_inferred/INTERIOR_LINEAR_LOG_M`; 4 out-of-support strikes → `UNAVAILABLE_OUTSIDE_SUPPORT`; unobserved expiry → no cross-maturity interpolation; stale/unusable quotes excluded and counted; `< 3` strikes → `SPARSE_CHAIN`; DEGRADED source IV propagates to slice and interpolated points; expired slice and duplicate strikes fail closed | `1e-15`; zero extrapolation |
+| Moments & JB | Independent closed-form `G1`, `G2`, `JB`, `p = exp(−JB/2)`; guards (n < 30, zero variance, Inf) | `1e-12` |
+| Ljung–Box | Closed-form `Q(h)` at lags 1/5/10 on AR(1) φ = 0.4; white noise not rejected | `rel 1e-10` |
+| ADF / KPSS | White noise (N = 2048): ADF p < 0.01, KPSS p ≥ 0.05 with `kpss_pvalue_bound = AT_LEAST`; random walk: ADF p > 0.10, KPSS p ≤ 0.05 | deterministic |
+| DFA Hurst | White noise H ∈ [0.42, 0.58], R² > 0.95; AR(1) φ = −0.6 → H < 0.45; exact Davies–Harte fGn H = 0.8 → 0.8 ± 0.06 (> 0.65), fGn H = 0.3 → 0.3 ± 0.06; levels give α ≈ H + 1 (> 0.85) documenting integration order | bands |
+| R/S Hurst | White noise ∈ [0.45, 0.65]; fGn 0.8 → > 0.65; small-sample bias disclosed | bands |
+| Hurst guards | N = 255 → `INSUFFICIENT_SAMPLE`; N = 300 → `DEGRADED LOW_CONFIDENCE_SAMPLE`; N = 600 → `VALID`; NaN, unknown method, zero variance → `INVALID_INPUT` | exact status |
+| Bootstrap | Same seed → bit-identical CI; different seed differs; white-noise Hurst CI contains 0.5; mean CI width consistent with SE; failures counted → `UNAVAILABLE` when > 10 % | exact |
+| Variance ratio | Closed-form VR(2); white noise |z|, |z*| < 3 and z ≈ z*; AR(1) φ = −0.6 → VR < 0.6, z* < −3 | `rel 1e-12` |
+| Reproducibility | Same inputs → same `inputs_sha256`; any change in data, parameter or seed → different hash | exact |
+| Purity | `volatility.py`, `statistics.py`, `domain/analytics.py` import no FastAPI / SQLAlchemy / Starlette | AST check |
+
+---
+
+## 4. Slice 3B.3 Independent Review Corrections R8–R10 (`tests/test_sprint3b3_review_corrections.py`, 51 tests incl. parametrized cases)
+
+The original 34 tests in `tests/test_sprint3b3_volatility_statistics.py` are unchanged and still pass. Full suite: 416 tests (365 + 51).
+
+| Req. | Verification | Criterion |
+| :--- | :--- | :--- |
+| R8.1 | `periods_per_year ∈ {0, 0 (int), −252, NaN, +Inf, −Inf}` on close-to-close, Parkinson, intraday RV (and rolling) | `INVALID_INPUT`, reason names `periods_per_year`, no sigma, no NaN/Inf |
+| R8.2 | `min_returns ∈ {0, 1, −3}` with 1 return | `INVALID_INPUT` (previously NaN from `ddof=1`) |
+| R8.3 | `min_bars = 0` with empty and non-empty bars | `INVALID_INPUT` (previously `IndexError` on empty) |
+| R8.4 | `min_strikes ∈ {0, −1}` with an empty chain and an all-unusable chain | surface `INVALID_INPUT`, no slices (previously `IndexError`) |
+| R8.5 | `max_quote_age = −1 s`; `0 s` accepted (all quotes stale → `UNAVAILABLE`) | `INVALID_INPUT` / never invalid at 0 |
+| R8.6 | Negative / non-`timedelta` `max_gap`, `max_staleness` on close-to-close, Parkinson, rolling; `max_gap = 0` accepted | `INVALID_INPUT`; zero → `DEGRADED DATA_GAP` |
+| R8.7 | Naive `as_of_utc` on close-to-close, Parkinson (with and without `max_staleness`) and IV surface | `INVALID_INPUT` (previously `TypeError` on comparison) |
+| R8 other | rolling `window=19`, `step=0`; `bar_interval_minutes ∈ {0, −5, 7, 2.5}`; `previous_session_close ∈ {0, −1, NaN, Inf}`; empty `time_basis` | `INVALID_INPUT` |
+| R8 hash | Valid default calls reproduce the pre-correction `inputs_sha256` for close-to-close, Parkinson, IV surface | exact SHA-256 |
+| R9.1/R9.2 | Future CE / future PE quote (`as_of + 1 s`) | excluded, `n_excluded = 1`, `FUTURE_DATED_QUOTES_EXCLUDED` on slice and surface, slice `DEGRADED` (not invalid), support not widened, other side `VALID` |
+| R9.3 | Future quote at an existing historical strike with a different IV | historical IV kept (`0.15`), no duplicate-strike invalidation, interpolation identical to the clean surface, spread uses historical IV |
+| R9.4 | Future PE at a strike with only a historical CE; all-future PE side | no spread at that strike; no spreads at all; PE slice `UNAVAILABLE`, `n_excluded = 3` |
+| R9.5 | Naive `quote_ts_utc` | surface `INVALID_INPUT`, reason names `quote[6] quote_ts_utc`, no slices |
+| R9.6 | Naive `expiry_ts_utc` | surface `INVALID_INPUT`, reason names `quote[0] expiry_ts_utc` |
+| R9.7 | Historical chain + 4 future quotes vs the clean chain | identical points, support, interpolation and spreads; quote at exactly `as_of` is used; deterministic hash covering all 10 inputs; `n_used = 6` |
+| R10.1 | `ci_level ∈ {0, 1, 1.5, −0.1, NaN, Inf}` | `INVALID_INPUT`, no H, no CI |
+| R10.2 | `n_boot ∈ {−1, −100, 10, 49}` | `INVALID_INPUT` |
+| R10.3 | `mean_block_length ∈ {0, 0.5, −3, NaN, Inf}` (Hurst and direct bootstrap) | `INVALID_INPUT` |
+| R10 other | `min_box = 0`, `n_scales = −1`, `seed = −1` | `INVALID_INPUT` (previously NumPy `ValueError`) |
+| R10 propagation | Forced BootstrapCI `INVALID_INPUT` / `INSUFFICIENT_SAMPLE` / `UNAVAILABLE` | Hurst `DEGRADED`, H preserved, `ci_lower/ci_upper/ci_level = None`, `ci_status` propagated, `BOOTSTRAP_CI_UNAVAILABLE`, reason names the status |
+| R10.4 | Bootstrap with N = 20 (< 30); Hurst with N = 200 and `n_boot = 100` | `INSUFFICIENT_SAMPLE`, no bounds |
+| R10.5 | 11 of 100 replicates fail (deterministic injection) | Hurst `DEGRADED`, H preserved, no bounds, `ci_status = UNAVAILABLE`, `ci_n_failed = 11`; boundary: exactly 10 failures keeps a disclosed CI (`ci_status = DEGRADED`) |
+| R10.6 | Successful seeded bootstrap (`n_boot = 100`, seed 11, N = 2048) | `VALID`; H, bounds equal pre-correction values to `rel 1e-12`; `inputs_sha256` identical |
+

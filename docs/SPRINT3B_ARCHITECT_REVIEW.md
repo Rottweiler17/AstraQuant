@@ -74,3 +74,44 @@ Source: independent review of `AstraQuant_Sprint3B_Slice1-2_IR1.zip`. Verdict: I
 | **R7** | Docs still described RBI 91-day T-Bill as the universal default and lacked the term-matching / DEGRADED rules. | `ADR-006` (decision 4 rewritten, consequences), `SPRINT3B_REFERENCE_RATE_RESEARCH.md` (§4 superseded-wording note, benchmark-specific matching), `SPRINT3B_API_CONTRACTS.md` (`contract_days`, `warnings`, policy rules), `SPRINT3B_IMPLEMENTATION_PLAN.md`, this document, `ARCHITECT_HANDOFF_REPORT.md`, `TASKS.md`, `README.md`. All state: explicit policy per experiment, benchmark-specific term matching, `RATE_TERM_MISMATCH`/DEGRADED propagation, VERIFIED provenance ≠ maturity suitability, no silent interpolation or substitution. | — |
 
 Decision points for the independent reviewer: (a) `USER_EXPLICIT_CONSTANT` carries `RATE_TERM_MISMATCH` in addition to `UNVERIFIED_RATE_PROVENANCE`, because it has no tenor and its maturity suitability is never established; (b) the added `RATE_PROVENANCE_MISSING` code for provenance-less IV calls.
+
+---
+
+## 7. Independent Approval of 3B.1/3B.2 and Slice 3B.3 Implementation Notes (2026-12-15)
+
+**Independent decision (recorded verbatim in substance):** Slices 3B.1 and 3B.2 are **APPROVED and CLOSED** on `AstraQuant_Sprint3B_Slice1-2_R6.zip`. Decision point (a) (`USER_EXPLICIT_CONSTANT` → `UNVERIFIED_RATE_PROVENANCE` + `RATE_TERM_MISMATCH`) and (b) (`RATE_PROVENANCE_MISSING`) **ACCEPTED**. The R6 implementation is the approved baseline. Slice 3B.3 authorized.
+
+**Slice 3B.3 implementer notes for the reviewer:**
+- Approved 3B.1/3B.2 files (`domain/quant.py`, `services/quant/{rates,pricing,greeks,iv_solver,valuation,__init__}.py`, their tests, migration 0012) are **unchanged**. No demonstrable defect was found in them.
+- No database migration: all 3B.3 analytics are pure computations; no storage requirement was identified.
+- New contracts live in `domain/analytics.py` (separate from the approved `domain/quant.py`).
+- Implementer decisions to confirm:
+  1. KPSS p-values truncated by statsmodels' lookup table are reported via `kpss_pvalue_bound` (`AT_LEAST`/`AT_MOST`) with status `VALID`, rather than downgrading clean data to `DEGRADED`.
+  2. `H == L` bars are `DEGRADED` (`ZERO_RANGE_BARS`), not `INVALID_INPUT`; `H < L` / inconsistent OHLC / non-positive prices are `INVALID_INPUT`.
+  3. RV coverage thresholds: ≥ 0.90 `VALID`, 0.50–0.90 `DEGRADED`, < 0.50 `INSUFFICIENT_SAMPLE`.
+  4. IV-surface interpolation is linear in log-moneyness only (PCHIP from the original spec not implemented); there is no cross-maturity interpolation at all.
+  5. Lo–MacKinlay variance ratio (listed in the spec next to Hurst) is included, descriptive only.
+  6. Bootstrap mean block length defaults to `⌈N^{1/3}⌉`; a Hurst bootstrap CI is disclosed as preserving only block-scale dependence.
+- Defect caught during 3B.3 testing (in new code, before delivery): the heteroskedasticity-robust variance-ratio `z*` was missing its `sqrt(n)` factor; fixed and covered by a test asserting `z* ≈ z` on homoskedastic white noise.
+
+---
+
+## 8. Independent Review of Slice 3B.3 — Findings R8–R10 & Corrections (2026-12-15)
+
+**Input:** independent review of `AstraQuant_Sprint3B_Slice3.zip` found three targeted defects. The analytics engine was not rebuilt; only the identified problems were corrected. Approved 3B.1/3B.2 code, migration 0012, API routes and frontend are untouched; no new migration; no Monte Carlo / VaR / ES.
+
+| Finding | Defect (reproduced before fixing) | Correction |
+| :--- | :--- | :--- |
+| **R8** public parameter validation (`volatility.py`) | `min_bars=0` with no bars → `IndexError`; `min_strikes=0` with an empty/unusable slice → `IndexError`; `min_returns=1` → `VALID` with `sigma_annualized = NaN`; naive `as_of_utc` with aware data → `TypeError`; negative durations silently accepted; only close-to-close checked `periods_per_year` (after timestamps) | All public parameters validated first → `INVALID_INPUT` with reason (table in math spec §5.2) |
+| **R9** future-dated IV quotes (`build_iv_surface`) | Quotes with `quote_ts_utc > as_of_utc` were treated as fresh (negative age is never stale) and fed points, support, interpolation and put-call spreads — point-in-time look-ahead. A future quote at an existing strike invalidated the whole slice as a duplicate. Naive quote/expiry timestamps raised `TypeError` | Future quotes excluded first, counted in `n_excluded`, `FUTURE_DATED_QUOTES_EXCLUDED` (slice `DEGRADED`, not invalid); aware timestamps required for `as_of_utc`, `expiry_ts_utc`, `quote_ts_utc` → else `INVALID_INPUT` naming `quote[i]` |
+| **R10** Hurst bootstrap status (`statistics.py`) | `hurst_exponent()` copied `ci.lower/ci.upper` and ignored `ci.status`: an `INVALID_INPUT` / `UNAVAILABLE` bootstrap (e.g. `n_boot=10`, `ci_level=1.5`, > 10 % failed replicates) produced Hurst `VALID` with `ci_level` set and `None` bounds; negative `n_boot` silently meant "no CI"; `seed<0`, `min_box=0`, `n_scales<0` raised NumPy `ValueError` | Up-front validation → `INVALID_INPUT`; bootstrap status propagated (`ci_status`, `ci_reason`, `ci_n_failed`); failed CI → point estimate kept, no bounds, `ci_level=None`, `DEGRADED` + `BOOTSTRAP_CI_UNAVAILABLE`; never `VALID` |
+
+**Implementer decisions for review:**
+1. A naive timestamp on **any** IV quote invalidates the whole surface (no partial surface), with the offending quote index in the reason — chosen over silently skipping the quote, which would hide a data-contract violation.
+2. A future-dated quote makes its slice `DEGRADED` (when enough historical strikes remain), not `VALID`, so the exclusion is always visible; a quote stamped exactly at `as_of_utc` is not future-dated.
+3. Invalid bootstrap **configuration** in `hurst_exponent()` (`n_boot` < 0 or 1–49, bad `ci_level`, bad `mean_block_length`, negative `seed`) returns `INVALID_INPUT` for the whole estimate (caller error), whereas a bootstrap that **fails at run time** (insufficient sample, > 10 % failed replicates, statistic failure) keeps the point estimate as `DEGRADED` with `BOOTSTRAP_CI_UNAVAILABLE`. The propagation of all three BootstrapCI failure statuses is still tested directly.
+4. `ci_level` is validated as finite and in (0, 1) even when `n_boot = 0`.
+5. `calculation_version` stays `S3B_ANALYTICS_V1`: for valid inputs parameters, outputs and `inputs_sha256` are byte-identical to the reviewed implementation (pinned by regression tests); only previously-crashing or previously-mislabelled cases change.
+
+**Observation (not changed, outside R8–R10):** close-to-close and Parkinson accept observations stamped after an optional `as_of_utc` (the staleness check simply finds no staleness). Rejecting them would be the analogue of R9 for price series; left unchanged pending the reviewer's decision.
+
