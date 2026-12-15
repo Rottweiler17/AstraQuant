@@ -38,7 +38,17 @@ Unchanged: domain/quant.py, services/quant/{rates,pricing,greeks,iv_solver,valua
 (1) A naive timestamp on any IV quote invalidates the whole surface (no partial surface). (2) Excluding future quotes makes the slice DEGRADED, never VALID; a quote at exactly as_of_utc is not future-dated. (3) Invalid bootstrap configuration -> whole Hurst result INVALID_INPUT; run-time bootstrap failure -> point estimate kept, DEGRADED + BOOTSTRAP_CI_UNAVAILABLE. (4) ci_level validated even when n_boot = 0. (5) calculation_version kept at S3B_ANALYTICS_V1: valid-input outputs and inputs_sha256 are byte-identical to the reviewed code (regression-pinned). Observation left unchanged: close-to-close/Parkinson accept observations after an optional as_of_utc (R9 analogue for price series) - reviewer decision requested.
 
 ## 5. Verification on the developer machine
-(pending: scripts\verify_and_package.cmd run on the developer machine)
+scripts\verify_and_package.cmd, logs\verify_latest.log, run 2026-12-15 23:24–23:26 IST, every step exit code 0. (A first run at 23:15 started before Docker Desktop was running: docker compose and the dev-DB alembic upgrade failed to connect; Docker Desktop was started and the whole script re-run. Results below are from the clean re-run only.)
+- docker compose up -d -> astraquant_timescaledb Running; docker compose ps -> Up (healthy), 0.0.0.0:5433->5432
+- uv sync -> Checked 56 packages (no changes)
+- Dev DB: uv run alembic upgrade head -> no pending migrations; uv run alembic current -> 20261215_0012 (head)
+- Fresh disposable TimescaleDB (astraquant_migration_test, Docker-assigned 127.0.0.1:54763, removed afterwards; dev DB untouched): current (none) -> upgrade head ran base→0001…0011→0012 -> current 20261215_0012 (head) -> downgrade to 20261208_0011 -> upgrade head -> 20261215_0012 (head); psql: PASS ck_macro_rates_benchmark_id, PASS ck_macro_rates_verified_ref, PASS ck_quant_runs_sha256_len
+- Dev DB re-check -> 20261215_0012 (head) unchanged
+- uv run pytest -q -> 416 passed, 1 warning in 33.99s (365 previous + 51 new; warning is the pre-existing StarletteDeprecationWarning)
+- uv run ruff check . -> All checks passed!
+- uv run mypy backend -> Success: no issues found in 65 source files
+- npm run typecheck -> exit 0; npm run lint -> exit 0; npm test -> 1 file, 7 tests passed; npm run build -> 8/8 static pages
+- Architect ZIP -> D:\Trading\AstraQuant_Sprint3B_Slice3_R10.zip, FORBIDDEN_ENTRIES: 0 (rebuilt by scripts\package_only.cmd after this report was written)
 
 ## 6. Requested Next Step
 Independent review of Slice 3B.3 after corrections R8–R10 and the §4 decisions. STOP: Slice 3B.4 (Monte Carlo, VaR/ES) and 3B.5 (API routes, frontend) not authorized.
