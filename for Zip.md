@@ -6,7 +6,7 @@ Run the following PowerShell script from the repository root (`D:\Trading\AstraQ
 $ErrorActionPreference = "Stop"
 
 $sourceRoot = (Resolve-Path "D:\Trading\AstraQuant").Path
-$destZip    = "D:\Trading\AstraQuant_Sprint3B_Plan.zip"
+$destZip    = "D:\Trading\AstraQuant_Sprint3B_Slice1-2_IR1.zip"
 $destZipFull = [System.IO.Path]::GetFullPath($destZip)
 
 # Directories excluded at ANY depth (never descended into)

@@ -3,6 +3,10 @@
 This is the service-layer entry point future ``/api/v1/quant/options/price-and-greeks`` routes will
 delegate to. It converts pure-math ``QuantInputError`` into an ``INVALID_INPUT`` status and lets
 ``CapabilityError`` (e.g. ``UNSUPPORTED_EXERCISE_STYLE``) propagate for HTTP 422 mapping.
+
+A valuation is ``VALID`` only when its rate provenance is VERIFIED. Any UNVERIFIED rate (research
+override, ``USER_EXPLICIT_CONSTANT``) yields ``DEGRADED`` for both price and Greeks (review R1).
+BSM requires an explicit ``dividend_yield``; ``None`` yields ``INVALID_INPUT`` (review R3).
 """
 
 from datetime import datetime
@@ -67,9 +71,23 @@ def value_option(
             rate_provenance=rate,
             reason=str(exc),
         )
-    status = QuantStatus.EXPIRED if t == 0.0 else QuantStatus.VALID
+    reason: str | None = None
+    if t == 0.0:
+        status = QuantStatus.EXPIRED
+    elif not rate.is_verified:
+        status = QuantStatus.DEGRADED
+        reason = (
+            "RESEARCH_OVERRIDE_UNVERIFIED_RATE"
+            if rate.is_research_override
+            else "UNVERIFIED_RATE_PROVENANCE"
+        )
+        if greeks.status == QuantStatus.VALID:
+            greeks = greeks.model_copy(update={"status": QuantStatus.DEGRADED, "reason": reason})
+    else:
+        status = QuantStatus.VALID
     return OptionValuation(
         status=status,
+        reason=reason,
         model=model,
         contract_type=contract_type,
         theoretical_price=price,

@@ -62,6 +62,7 @@
 | [REFERENCE_REGISTER.md](docs/REFERENCE_REGISTER.md) | Auditable register for circulars, papers, videos, and repositories |
 | [SPRINT2_ACCEPTANCE_REPORT.md](docs/SPRINT2_ACCEPTANCE_REPORT.md) | Sprint 2 architecture verification, entitlement enforcement, and review corrections checklist |
 | [SPRINT3_ACCEPTANCE_REPORT.md](docs/SPRINT3_ACCEPTANCE_REPORT.md) | Sprint 3A official reference verification, NSE F&O contract master & discovery checklist |
+| [SPRINT3B_ARCHITECT_REVIEW.md](docs/SPRINT3B_ARCHITECT_REVIEW.md) | Sprint 3B implementer planning review (PR1–PR7) and Independent Review Round 1 corrections (IR1–IR5) |
 | [ARCHITECT_HANDOFF_REPORT.md](docs/ARCHITECT_HANDOFF_REPORT.md) | Copy-paste status reports for Principal Architect review |
 
 ---
@@ -71,5 +72,6 @@
 - **Sprint 0:** Approved (authoritative architecture, specifications, ADRs 001–005, and requirements traceability audit completed).
 - **Sprint 1:** Approved (backend foundation, Pydantic domain contracts, Docker TimescaleDB, Alembic `20261207_0001`, Pytest suite).
 - **Sprint 2:** Approved (vendor-independent `MarketDataPort`, synthetic multi-tier fixtures, stream-isolated QA, atomic Parquet + DuckDB committed-manifest visibility, Next.js research terminal shell).
-- **Sprint 3A:** Implemented & review corrections applied (`docs/REFERENCE_REGISTER.md` official circulars + `UNVERIFIED` gaps, Alembic `20261208_0006` & `20261208_0007`, contract-specific `NSE/FAOP/70616` lot transitions, fail-closed `exchange_sessions` holiday checks, monthly `NSE/FAOP/67135` `FUTIDX` tick determinations, honest `NEATFO` core-column parser, read-only `/api/v1/contracts/*` APIs, and `/contracts` Next.js panel); awaiting Principal Architect sign-off before Sprint 3B.
-- **Sprint 3B+:** Not authorized.
+- **Sprint 3A:** Approved. Implemented & review corrections applied (`docs/REFERENCE_REGISTER.md` official circulars + `UNVERIFIED` gaps, Alembic `20261208_0006` & `20261208_0007`, contract-specific `NSE/FAOP/70616` lot transitions, fail-closed `exchange_sessions` holiday checks, monthly `NSE/FAOP/67135` `FUTIDX` tick determinations, honest `NEATFO` core-column parser, read-only `/api/v1/contracts/*` APIs, and `/contracts` Next.js panel); signed off.
+- **Sprint 3B:** Planning completed. Slices 3B.1 (`numpy`/`scipy`/`statsmodels`, migration `20261215_0012` `macro_rates` + `quant_calculation_runs`, VERIFIED-only entitlement-gated `RateSelectionService`) and 3B.2 (Black-76/BSM pricing, standardized Greeks, bracketed Brent IV solver, `DEGRADED` status on unverified rates) implemented, with Independent Review Round 1 corrections applied; **awaiting independent architect approval**. Slices 3B.3–3B.5 not authorized.
+- **Sprint 4+:** Not authorized.

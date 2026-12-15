@@ -6,7 +6,110 @@ This document maintains a structured, copy-paste-ready engineering status report
 
 ---
 
-## Latest Report — Sprint 3A: Final NULL Provenance Guard (`20261208_0011`) Verified
+## Latest Report — Sprint 3B: Independent Review Round 1 Corrections (IR1–IR5) Applied
+
+```markdown
+# AstraQuant — Sprint 3B Slices 3B.1/3B.2 Independent Review Corrections Report
+Date: 2026-12-15 | Phase: Sprint 3B (Slices 3B.1/3B.2 corrections) | Status: STOPPED — AWAITING INDEPENDENT ARCHITECT REVIEW
+Slices 3B.3, 3B.4, 3B.5 NOT started. No real RBI/FBIL rate ingestion introduced.
+
+## 1. Corrections (full detail: docs/SPRINT3B_ARCHITECT_REVIEW.md §5)
+- IR1 Verified-only rates:
+  - backend/app/services/quant/rates.py: default selection filters to VERIFIED; UNVERIFIED-only → CapabilityError RATE_BENCHMARK_UNVERIFIED (422). A newer UNVERIFIED observation never displaces an older VERIFIED one.
+  - Separately named, default-off `allow_unverified_research_override`; provenance sets `is_research_override=True`, `verification_status=UNVERIFIED`.
+  - backend/app/domain/quant.py: new QuantStatus.DEGRADED; RateProvenance.is_research_override, RateProvenance.is_verified.
+  - valuation.py: VALID only on VERIFIED rate; any UNVERIFIED rate (override or USER_EXPLICIT_CONSTANT) → DEGRADED for price and Greeks, reason RESEARCH_OVERRIDE_UNVERIFIED_RATE / UNVERIFIED_RATE_PROVENANCE.
+  - iv_solver.py: DEGRADED on UNVERIFIED provenance; INVALID_INPUT when rate_cc ≠ rate_provenance.rate_cc.
+  - Fixtures: `_rbi()`/`_fbil()` remain UNVERIFIED by default; a separately labelled `verified=True` builder ("TEST_ONLY_SIMULATED_VERIFIED_RECORD") is used only where selection logic requires VERIFIED data.
+- IR2 Term matching: TERM_MATCH_TOLERANCE_DAYS = {RBI_TBILL_91D: 7, FBIL_ON_MIBOR: 0}. RBI 91d matched within one weekly auction cycle of 91 days; FBIL O/N matched only for 1-day contracts, explicit proxy otherwise. Generic constructor tolerance removed.
+- IR3 BSM carry: bsm_price/bsm_greeks require dividend_yield; require_bsm_carry() rejects None in model_price, model_greeks, implied_volatility (INVALID_INPUT) and value_option (INVALID_INPUT). Explicit 0.0 valid; Black-76 still rejects non-zero.
+- IR4 Immutable ingestion: record_macro_rate() compares all 12 persisted fields; IMMUTABLE_RATE_CONFLICT with details.conflicting_fields; identical retry idempotent. benchmark_id/observation_date/methodology_version are the natural key (a change inserts a distinct row, never overwrites); rate_cc and tenor_days are derived/validator-coupled and are tested via tampered stored rows.
+- IR5 Docs: TASKS.md, README.md, docs/IMPLEMENTATION_ROADMAP.md, SPRINT3B_IMPLEMENTATION_PLAN.md, SPRINT3B_API_CONTRACTS.md, SPRINT3B_MATHEMATICAL_SPECIFICATION.md, SPRINT3B_REFERENCE_RATE_RESEARCH.md, SPRINT3B_ARCHITECT_REVIEW.md updated. Implementer's own planning review relabelled PR1–PR7 and explicitly "not an independent approval". No document claims independent approval.
+
+## 2. New / Changed Tests
+- tests/test_sprint3b_rates_and_migration.py: 15 → 39 (IR1 rejection/override/newer-unverified; IR2 10 term cases; IR4 7 field conflicts + 2 tampered-row + 2 natural-key cases).
+- tests/test_sprint3b_pricing_greeks_iv.py: 191 → 196 (IR1 value_option VALID/DEGRADED, IV DEGRADED + rate mismatch; IR3 dispatch/Greeks/IV/value_option missing carry).
+
+## 3. Validation (exact outputs, run after final code edit in the review workspace)
+- uv sync -> "Resolved 58 packages", "Checked 56 packages" (no changes)
+- uv run pytest -q -> 300 passed, 1 warning in 10.30s (pre-existing StarletteDeprecationWarning; 0 failed, 0 skipped)
+  - per file: sprint3b_pricing_greeks_iv 196, sprint3b_rates_and_migration 39, sprint2_final_corrections 11, sprint2_review_corrections 8, capability_gating 7, domain_contracts 6, database_and_migrations 5, health_endpoints 5, ingestion_and_qa 4, sprint3a_contract_master 4, sprint3a_discovery_and_scanner 4, virtual_only_isolation 4, config_and_logging 3, parquet_and_duckdb 2, sprint2_api 2
+- uv run ruff check . -> All checks passed!
+- uv run mypy backend -> Success: no issues found in 62 source files
+- Frontend (npm ci, unchanged sources): npm run typecheck -> exit 0; npm run lint -> exit 0; npm test -> Test Files 1 passed (1), Tests 7 passed (7); npm run build -> Compiled successfully, 8/8 static pages (/, /_not-found, /capabilities, /contracts, /data-health, /instruments)
+- Alembic — SQLITE ONLY:
+  - pytest SQLite migration tests (upgrade/downgrade roundtrip incl. 20261215_0012 CHECK constraints) passed.
+  - CLI against SQLite (ASTRAQUANT_DATABASE_URL=sqlite:////tmp/aq_cli.db): uv run alembic upgrade head -> "Running upgrade 20261208_0011 -> 20261215_0012"; uv run alembic current -> 20261215_0012 (head)
+- Alembic — PostgreSQL/TimescaleDB: NOT VERIFIED. The review workspace cannot pull timescale/timescaledb:2.20.3-pg16 (Docker Hub blocked) and migration 0001 requires the timescaledb extension. Must be run on the local Docker database (127.0.0.1:5433): `uv run alembic upgrade head` then `uv run alembic current` (expected `20261215_0012 (head)`).
+
+## 4. Governance
+- No broker/live execution code; no real market or rate data; no Redis/Kafka/QuantLib; virtual-only isolation tests passing.
+
+## 5. Requested Next Step
+Independent architect review of the IR1–IR5 corrections and D:\Trading\AstraQuant_Sprint3B_Slice1-2_IR1.zip. STOP until approval; Slice 3B.3 not authorized.
+```
+
+---
+
+## Archive — Sprint 3B Slices 3B.1/3B.2 Initial Implementation Report
+
+<details>
+<summary>2026-12-15 — Sprint 3B Slices 3B.1 & 3B.2 Initial Report (superseded by IR1–IR5 corrections)</summary>
+
+```markdown
+# AstraQuant — Sprint 3B Slices 3B.1 & 3B.2 Implementation Report
+Date: 2026-12-15 | Phase: Sprint 3B (Rates Foundation + Pricing/Greeks/IV Core) | Status: STOPPED FOR REVIEW BEFORE SLICE 3B.3
+
+## 0. Planning Review (docs/SPRINT3B_ARCHITECT_REVIEW.md)
+- All spec reference values independently recomputed and matched: Black-76 ATM 511.880263; BSM 6.307635 / 4.833643; Normal VaR/ES 95% 0.02467280 / 0.03094069, 99% 0.03489522 / 0.03997821.
+- Formula audit passed (Black-76/BSM prices, parity, Delta/Gamma/Vega, both Thetas, both Rhos).
+- Conditions adopted:
+  - R1 (Major): IV tolerances were inconsistent — xtol=1e-8 on σ × NIFTY ATM vega ≈ 2,900 INR allows ≈ 2.9e-5 INR residual vs the 1e-6 INR target. Now brentq(xtol=1e-14, rtol=4·eps, maxiter=100) + residual ≤ max(1e-6, 1e-12·max(F,K)) INR verified post-solve.
+  - R2 (Major): Round-trip spec was infeasible for non-identifiable wings (price == intrinsic to machine precision). Solver now returns OUT_OF_BOUNDS / INDETERMINATE_AT_INTRINSIC — never a fabricated σ.
+  - R3: Negative-dust clamp scaled to 64·eps·max(F,K) (absolute 1e-12 was below float rounding at INR 25,000).
+  - R4: Migration named 20261215_0012 (revises 20261208_0011).
+  - R5: FBIL requires APPROVED + active entitlement AND a non-sentinel executed agreement_reference.
+  - R6/R7 notes: DFA must take increments (3B.3); r_cc = (365/d)·ln(1 + y·d/365) pinned.
+
+## 1. Slice 3B.1 — Dependencies, Contracts, Migration 0012, Rate Selection
+- pyproject.toml + uv.lock: numpy>=2.1, scipy>=1.14, statsmodels>=0.14 (locked: numpy 2.5.5, scipy 1.18.1, statsmodels 0.15.0); mypy ignore_missing_imports for scipy/statsmodels.
+- backend/app/domain/quant.py: frozen Pydantic v2 contracts — MacroRateObservation (tenor/benchmark validation, VERIFIED requires non-sentinel source_reference, FBIL methodology_version by date, FBIL publication_ts ≥ official 10:45/12:45 IST time → lookahead rejected), RateProvenance, Greeks, OptionValuation, ImpliedVolResult, QuantStatus, PricingModel, ExerciseStyle, PriceSource, RatePolicy; CALCULATION_VERSION = "S3B_CORE_V1".
+- Alembic 20261215_0012 (forward-only, additive): macro_rates (benchmark CHECK, yield range, tenor>0, effective≥observation, VERIFIED-requires-ref with IS NOT NULL + sentinel guard, unique (benchmark, observation_date, methodology), publication index) and quant_calculation_runs (sha256 length 64, unique replay key). Downgrade drops only these two tables.
+- backend/app/services/quant/rates.py: RateSelectionService.select() — explicit policy only (no fallback chain), publication_ts_utc ≤ pricing_ts_utc, effective_date ≤ IST pricing date, 14-day staleness → RATE_BENCHMARK_STALE, missing → RATE_BENCHMARK_UNAVAILABLE, entitlement required + source match, FBIL license gate, term-proxy flags (±7d), USER_EXPLICIT_CONSTANT tagged is_synthetic_or_manual. record_macro_rate() enforces storage entitlement and immutable idempotent retries (IMMUTABLE_RATE_CONFLICT). load_published_rates() point-in-time loader.
+
+## 2. Slice 3B.2 — Pricing, Greeks, IV
+- pricing.py: Black-76 & BSM via scipy.special.ndtr (Φ(−x) as ndtr(−x)); ACT/365F exact seconds; T=0 → intrinsic; σ<1e-12 → discounted intrinsic; INVALID_INPUT on non-finite/out-of-domain; Black-76 rejects dividend_yield; non-European → CapabilityError UNSUPPORTED_EXERCISE_STYLE (422).
+- greeks.py: analytical Greeks with theta_annual/theta_daily, vega_unit/vega_1pct, rho_unit/rho_1pct, delta_reference and rho_convention labels; EXPIRED / zero-vol return None Greeks with explicit status.
+- iv_solver.py: quote provenance (BBO mid needs 0<bid≤ask & non-stale; LTP_EXPLICIT; explicit), strict no-arbitrage bounds, identifiability check, bracket [1e-6, 10] → 20, brentq + residual check; statuses VALID / INVALID_INPUT / OUT_OF_BOUNDS / NO_CONVERGENCE / EXPIRED / UNAVAILABLE.
+- valuation.py: value_option() = price + Greeks + RateProvenance (service entry point for future /api/v1/quant routes).
+- Pure-math modules verified (AST test) to import no FastAPI/SQLAlchemy/Starlette.
+
+## 3. Verification & Observed Outputs (after final edit, PYTHONDONTWRITEBYTECODE=1)
+- uv run pytest -q -> 271 passed, 1 warning (pre-existing StarletteDeprecationWarning); 0 failed, 0 skipped.
+  - tests/test_sprint3b_rates_and_migration.py: 15 passed
+  - tests/test_sprint3b_pricing_greeks_iv.py: 191 passed (reference values, parity ≤1e-9, BSM≡Black-76 on equivalent forward, limits, tails no NaN/Inf, domain rejection, dust clamp, ACT/365F, Greeks vs central differences for both models × ITM/ATM/OTM × CE/PE × 7d/60d, scaling & rho signs, 144-case IV grid)
+  - IV grid outcome: 123 VALID (max |σ̂−σ| = 2.0e-8), 15 OUT_OF_BOUNDS (non-identifiable), 6 INVALID_INPUT (model price underflows to exactly 0) — zero fabricated IVs.
+  - Prior 65 Sprint 1–3A tests unchanged and passing (incl. virtual-only isolation).
+- uv run ruff check . -> All checks passed!
+- uv run mypy backend -> Success: no issues found in 62 source files
+- Frontend: unchanged in this slice (no TS edits).
+- NOT run here: live TimescaleDB `alembic upgrade head` for 20261215_0012 (review workspace has no Docker DB) — run locally.
+
+## 4. Scope & Governance Invariants
+- No /api/v1/quant routes or UI yet (Slice 3B.5). No real RBI/FBIL data ingested; all rates in tests are synthetic fixtures. No broker/live execution code. No Redis/Kafka/QuantLib.
+
+## 5. Requested Next Step
+Review Slices 3B.1/3B.2, the planning review conditions R1–R7, and D:\Trading\AstraQuant_Sprint3B_Slice1-2.zip; issue findings or sign-off, and authorize Slice 3B.3 (volatility analytics + statistics/Hurst).
+```
+
+</details>
+
+---
+
+## Archive — Sprint 3A Final Report
+
+<details>
+<summary>2026-12-08 — Sprint 3A Final NULL Provenance Guard Report</summary>
 
 ```markdown
 # AstraQuant — Sprint 3A Final NULL Provenance Guard Report
@@ -34,6 +137,8 @@ Date: 2026-12-08 | Phase: Sprint 3A (Migration 0011 Explicit NULL & Sentinel CHE
 ## 3. Requested Next Step
 Review the updated Sprint 3A implementation, migration `20261208_0011`, tests, updated documentation, and `D:\Trading\AstraQuant_Sprint3A.zip`, issue Sprint 3A sign-off, and authorize **Sprint 3B**.
 ```
+
+</details>
 
 ---
 

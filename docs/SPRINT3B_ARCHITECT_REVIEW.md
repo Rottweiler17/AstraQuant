@@ -1,10 +1,12 @@
-# AstraQuant — Sprint 3B Planning Review & Conditional Sign-Off
+# AstraQuant — Sprint 3B Implementer Planning Review & Independent Review Corrections
 
-**Reviewer:** Acting Principal Architect (Claude), 2026-12-15
+> **Status note (updated 2026-12-15):** §1–§4 are the **implementer's own** pre-implementation review of the planning documents. They are **not** an independent approval. Independent Review Round 1 findings and their corrections are recorded in §5 (labelled IR1–IR5). Slices 3B.1/3B.2 remain **awaiting independent architect approval**; Slices 3B.3–3B.5 are **not authorized**. To avoid confusion with the independent findings, the implementer's conditions below are referred to as PR1–PR7 elsewhere (PR*n* = R*n* in the table).
+
+**Reviewer (§1–§4):** Implementer (Claude), 2026-12-15
 **Scope reviewed:** `SPRINT3B_MATHEMATICAL_SPECIFICATION.md`, `SPRINT3B_IMPLEMENTATION_PLAN.md`, `SPRINT3B_API_CONTRACTS.md`, `SPRINT3B_TEST_STRATEGY.md`, `SPRINT3B_REFERENCE_RATE_RESEARCH.md`, `ADR-006`, `ADR-007`, existing Sprint 1–3A code (`domain/`, `db/models.py`, migrations `0001`–`0011`).
 **Baseline re-verified before review:** `pytest` 65 passed, `ruff` clean, `mypy backend` clean (54 files), matching the Sprint 3A handoff report.
 
-**Decision:** **APPROVED WITH CONDITIONS.** Slices 3B.1 and 3B.2 are authorized for implementation, with conditions R1–R5 below folded into the code. Slices 3B.3–3B.5 remain gated on review of 3B.1/3B.2.
+**Implementer decision (not an independent approval):** proceeded to implement Slices 3B.1 and 3B.2 with conditions R1–R5 (PR1–PR5) below folded into the code.
 
 ---
 
@@ -43,3 +45,19 @@ Formula review: Black-76 and BSM prices, put-call parity, Delta/Gamma/Vega, Blac
 ## 4. Invariants Preserved
 
 No broker/live execution code, no fabricated market or rate data (all test rates are explicit fixtures), fail-closed `CapabilityError` on every entitlement/rate gap, no silent rate fallback, no Redis/Kafka/QuantLib.
+
+---
+
+## 5. Independent Review Round 1 — Findings & Corrections (2026-12-15)
+
+Source: independent architect review of `AstraQuant_Sprint3B_Slice1-2.zip`. Verdict: implementation sound, four data-integrity/model-input issues plus documentation consistency to correct before approval. Slice 3B.3 not started.
+
+| ID | Finding | Correction implemented | Tests |
+| :--- | :--- | :--- | :--- |
+| **IR1** | `RateSelectionService.select()` selected UNVERIFIED observations (e.g. the UNVERIFIED `_rbi()` fixture). | Default selection uses VERIFIED observations only; UNVERIFIED-only → `RATE_BENCHMARK_UNVERIFIED`. A newer UNVERIFIED observation never displaces an older VERIFIED one. Separately named, default-off `allow_unverified_research_override` sets `is_research_override=True`. New `QuantStatus.DEGRADED`: `value_option()` (price and Greeks) and `implied_volatility()` return `DEGRADED`, never `VALID`, for any UNVERIFIED provenance (override or `USER_EXPLICIT_CONSTANT`). IV also rejects a `rate_cc` that differs from `rate_provenance.rate_cc`. The `_rbi()`/`_fbil()` fixtures keep UNVERIFIED provenance by default; a separately labelled `verified=True` builder simulates VERIFIED records for selection-logic tests only. | default rejection (RBI & FBIL), newer-unverified vs older-verified, override propagation, `value_option` VALID vs DEGRADED (explicit constant and override), IV DEGRADED, rate mismatch |
+| **IR2** | Generic ±7-day tolerance labelled 1-day FBIL O/N as term-matched for a 7-day option. | `TERM_MATCH_TOLERANCE_DAYS = {RBI_TBILL_91D: 7, FBIL_ON_MIBOR: 0}`. Rationale: the 91-day T-Bill is auctioned weekly, so ±7 days of 91 is one auction cycle of the same tenor; O/N MIBOR is a 1-day rate, so it matches only a 1-day contract and is an explicit term proxy for every multi-day maturity. Generic constructor tolerance removed. | 10 cases: 1/2/7/30/91 days × both policies (matched flag, proxy flag, mismatch days) |
+| **IR3** | Model dispatch turned a missing BSM `dividend_yield` into `0.0`. | `bsm_price`/`bsm_greeks` take a required `dividend_yield`; `require_bsm_carry()` rejects `None` in `model_price`, `model_greeks`, `implied_volatility` (→ `INVALID_INPUT`) and therefore `value_option` (→ `INVALID_INPUT`). Explicit `0.0` valid. Black-76 still rejects non-zero carry. | dispatch, Greeks, IV, `value_option`, explicit-zero acceptance, Black-76 rejection |
+| **IR4** | `record_macro_rate()` compared only `raw_yield_pct` and `source_reference` on retry. | Compares all 12 persisted immutable fields (`source_id`, `benchmark_id`, `raw_yield_pct`, `rate_cc`, `tenor_days`, `observation_date`, `effective_date`, `publication_ts_utc`, `methodology_version`, `is_fallback_repeat`, `source_reference`, `verification_status`); conflict raises `IMMUTABLE_RATE_CONFLICT` with `details.conflicting_fields`. Identical retries stay idempotent. | 7 parameterized non-key field changes; tampered stored `rate_cc` and `tenor_days`; natural-key changes (`observation_date`, `methodology_version`) insert a distinct row and never overwrite. `benchmark_id`, `tenor_days` and `rate_cc` cannot change independently through a valid observation (validator-coupled / derived), so they are covered by the key-change and tampered-row tests. |
+| **IR5** | Documentation inconsistent (claims of zero code/migrations/installs; approval wording). | Updated `TASKS.md`, `README.md`, `docs/IMPLEMENTATION_ROADMAP.md`, `docs/SPRINT3B_IMPLEMENTATION_PLAN.md`, `docs/SPRINT3B_API_CONTRACTS.md`, this document, and `docs/ARCHITECT_HANDOFF_REPORT.md`. No document claims independent approval. | — |
+
+Not changed in this round: no Slice 3B.3–3B.5 code, no API routes, no real RBI/FBIL ingestion.

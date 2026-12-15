@@ -21,6 +21,7 @@ from backend.app.services.quant.pricing import (
     bsm_d1_d2,
     norm_cdf,
     norm_pdf,
+    require_bsm_carry,
     require_option_type,
     validate_inputs,
 )
@@ -112,9 +113,9 @@ def bsm_greeks(
     t: float,
     rate_cc: float,
     sigma: float,
-    dividend_yield: float = 0.0,
+    dividend_yield: float,
 ) -> Greeks:
-    """Analytical generalized BSM Greeks with continuous yield ``q``."""
+    """Analytical generalized BSM Greeks with explicit continuous yield ``q`` (required)."""
     require_option_type(contract_type)
     validate_inputs(
         underlying=spot,
@@ -162,4 +163,6 @@ def model_greeks(
         if dividend_yield not in (None, 0.0):
             raise QuantInputError("dividend_yield is not applicable to Black-76 (carry is in F)")
         return black76_greeks(contract_type, underlying, strike, t, rate_cc, sigma)
-    return bsm_greeks(contract_type, underlying, strike, t, rate_cc, sigma, dividend_yield or 0.0)
+    return bsm_greeks(
+        contract_type, underlying, strike, t, rate_cc, sigma, require_bsm_carry(dividend_yield)
+    )

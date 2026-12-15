@@ -91,6 +91,7 @@ class QuantStatus(StrEnum):
     """Explicit result status taxonomy for pricing, Greeks, and IV."""
 
     VALID = "VALID"
+    DEGRADED = "DEGRADED"  # computed, but on UNVERIFIED inputs (e.g. research-override rate)
     INVALID_INPUT = "INVALID_INPUT"
     OUT_OF_BOUNDS = "OUT_OF_BOUNDS"
     NO_CONVERGENCE = "NO_CONVERGENCE"
@@ -184,8 +185,14 @@ class RateProvenance(BaseModel):
     is_term_proxy: bool
     tenor_mismatch_days: int | None
     is_synthetic_or_manual: bool
+    is_research_override: bool = False
     verification_status: VerificationStatus
     source_reference: str
+
+    @property
+    def is_verified(self) -> bool:
+        """True only for VERIFIED published benchmark observations."""
+        return self.verification_status == VerificationStatus.VERIFIED
 
 
 class Greeks(BaseModel):

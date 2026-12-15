@@ -1,6 +1,6 @@
 # AstraQuant — Sprint 3B API & Pydantic Contracts (`PROPOSED`)
 
-**Document Status:** Sprint 3B Planning Deliverable (`PROPOSED` — No Production Endpoints Implemented Yet)  
+**Document Status:** Sprint 3B Planning Deliverable. Domain contracts are **implemented** in `backend/app/domain/quant.py` (Slices 3B.1/3B.2, awaiting independent approval). The `/api/v1/quant/*` **endpoints below are not implemented** (Slice 3B.5, not authorized).  
 **Design Rules:** Strict Pydantic v2, Thin Route Handlers, Zero Mixed Greek Conventions, Explicit `calculation_version` / `is_inferred` / `rate_provenance` / `UNAVAILABLE` Fail-Closed Gates  
 
 ---
@@ -10,9 +10,11 @@
 All quantitative responses embed explicit provenance metadata:
 
 ```python
+# Implemented as backend.app.domain.quant.RateProvenance (field names below match the code).
 class RateProvenanceView(BaseModel):
     benchmark_id: Literal["RBI_TBILL_91D", "FBIL_ON_MIBOR", "USER_EXPLICIT_CONSTANT", "UNAVAILABLE"]
-    rate_cc: Decimal | None
+    policy: RatePolicy
+    rate_cc: float
     raw_yield_pct: Decimal | None
     day_count_basis: Literal["ACT/365F"]
     compounding: Literal["CONTINUOUS", "SIMPLE_MONEY_MARKET"]
@@ -21,15 +23,23 @@ class RateProvenanceView(BaseModel):
     publication_ts_utc: datetime | None
     methodology_version: str | None
     is_fallback_repeat: bool
-    is_term_matched: bool
+    is_term_matched: bool            # benchmark-specific: RBI ±7d of 91; FBIL O/N only for 1-day
     is_term_proxy: bool
     tenor_mismatch_days: int | None
+    is_synthetic_or_manual: bool     # True for USER_EXPLICIT_CONSTANT
+    is_research_override: bool       # True only when an UNVERIFIED observation was used via override
     verification_status: VerificationStatus
     source_reference: str
 ```
 
+**Result status taxonomy (implemented `QuantStatus`):** `VALID`, `DEGRADED`, `INVALID_INPUT`, `OUT_OF_BOUNDS`, `NO_CONVERGENCE`, `EXPIRED`, `UNAVAILABLE`. A pricing/Greeks/IV result is `VALID` only when its rate provenance is `VERIFIED`; any UNVERIFIED rate (research override or `USER_EXPLICIT_CONSTANT`) yields `DEGRADED`.
+
+**BSM inputs:** `dividend_yield` is **required** for `model = BSM` (`0.0` allowed; omitted → `INVALID_INPUT`). It must be omitted or `0.0` for `BLACK76`.
+
 Error responses use AstraQuant's existing `CapabilityError` (`HTTP 422`):
-- Missing rate / unlicensed benchmark (`FBIL` without `APPROVED` entitlement): `422` `RATE_BENCHMARK_UNAVAILABLE` / `ENTITLEMENT_REQUIRED`
+- Missing rate / unlicensed benchmark (`FBIL` without `APPROVED` entitlement and executed `agreement_reference`): `422` `RATE_BENCHMARK_UNAVAILABLE` / `ENTITLEMENT_REQUIRED`
+- Only UNVERIFIED observations available without research override: `422` `RATE_BENCHMARK_UNVERIFIED`
+- Latest eligible observation older than 14 days: `422` `RATE_BENCHMARK_STALE`
 - Stale/gapped option chain dataset: `422` `CAPABILITY_GAP_DETECTED`
 - Unsupported exercise style (`AMERICAN`): `422` `UNSUPPORTED_EXERCISE_STYLE`
 

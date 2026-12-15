@@ -569,6 +569,46 @@ CREATE TABLE system_events (
 );
 ```
 
+### 2.x Sprint 3B Additions (Alembic `20261215_0012`)
+
+```sql
+-- Point-in-time published discount-rate benchmarks (ADR-006). No hard-coded fallback rates.
+CREATE TABLE macro_rates (
+    id                  SERIAL PRIMARY KEY,
+    source_id           UUID NOT NULL REFERENCES data_sources(source_id),
+    benchmark_id        TEXT NOT NULL CHECK (benchmark_id IN ('RBI_TBILL_91D', 'FBIL_ON_MIBOR')),
+    raw_yield_pct       NUMERIC(12,6) NOT NULL CHECK (raw_yield_pct > -5 AND raw_yield_pct < 50),
+    rate_cc             NUMERIC(18,12) NOT NULL,   -- (365/d) * ln(1 + y*d/365)
+    tenor_days          INTEGER NOT NULL CHECK (tenor_days > 0),
+    observation_date    DATE NOT NULL,
+    effective_date      DATE NOT NULL CHECK (effective_date >= observation_date),
+    publication_ts_utc  TIMESTAMPTZ NOT NULL,      -- selection requires publication_ts_utc <= pricing_ts_utc
+    methodology_version TEXT NOT NULL,             -- FBIL_MIBOR_PRE_20250804_1H | FBIL_MIBOR_20250804_3H | ...
+    is_fallback_repeat  BOOLEAN NOT NULL DEFAULT FALSE,
+    source_reference    TEXT NOT NULL DEFAULT '',
+    verification_status TEXT NOT NULL DEFAULT 'UNVERIFIED' CHECK (verification_status IN ('VERIFIED','UNVERIFIED')),
+    ingested_at_utc     TIMESTAMPTZ NOT NULL,
+    CONSTRAINT ck_macro_rates_verified_ref CHECK (verification_status != 'VERIFIED' OR (
+        source_reference IS NOT NULL AND LENGTH(TRIM(source_reference)) > 0
+        AND UPPER(TRIM(source_reference)) NOT IN ('UNKNOWN','N/A','NONE'))),
+    UNIQUE (benchmark_id, observation_date, methodology_version)
+);
+CREATE INDEX ix_macro_rates_benchmark_publication ON macro_rates (benchmark_id, publication_ts_utc);
+
+-- Deterministic replay/audit cache for expensive quant runs (no Redis, ADR-005).
+CREATE TABLE quant_calculation_runs (
+    run_id              UUID PRIMARY KEY,
+    calculation_kind    TEXT NOT NULL CHECK (LENGTH(TRIM(calculation_kind)) > 0),
+    calculation_version TEXT NOT NULL CHECK (LENGTH(TRIM(calculation_version)) > 0),
+    inputs_sha256       TEXT NOT NULL CHECK (LENGTH(inputs_sha256) = 64),
+    seed                BIGINT,
+    status              TEXT NOT NULL,
+    result_summary      JSONB NOT NULL,
+    created_at_utc      TIMESTAMPTZ NOT NULL,
+    UNIQUE (calculation_kind, calculation_version, inputs_sha256)
+);
+```
+
 ---
 
 ## 3. Parquet + DuckDB Analytical Archive Schemas

@@ -6,21 +6,27 @@ Tolerances follow SPRINT3B_TEST_STRATEGY.md as amended by SPRINT3B_ARCHITECT_REV
 import ast
 import itertools
 import math
-from datetime import UTC, datetime, timedelta
+import uuid
+from datetime import UTC, date, datetime, timedelta
+from decimal import Decimal
 from pathlib import Path
 
 import pytest
 
 from backend.app.core.exceptions import CapabilityError
-from backend.app.domain.enums import ContractType
+from backend.app.domain.capabilities import ProviderEntitlement
+from backend.app.domain.enums import ContractType, EntitlementApprovalStatus, VerificationStatus
 from backend.app.domain.quant import (
     ExerciseStyle,
+    MacroRateObservation,
     PriceSource,
     PricingModel,
     QuantStatus,
+    RateBenchmarkId,
     RatePolicy,
+    RateProvenance,
 )
-from backend.app.services.quant.greeks import black76_greeks, bsm_greeks
+from backend.app.services.quant.greeks import black76_greeks, bsm_greeks, model_greeks
 from backend.app.services.quant.iv_solver import (
     implied_volatility,
     no_arbitrage_bounds,
@@ -210,14 +216,14 @@ def test_greek_scaling_conventions_and_rho_signs() -> None:
         assert g76.vega_1pct == pytest.approx(0.01 * g76.vega_unit, rel=1e-15)  # type: ignore[operator]
         assert g76.rho_1pct == pytest.approx(0.01 * g76.rho_unit, rel=1e-15)
         assert g76.rho_convention == "BLACK76_FORWARD_HELD_FIXED"
-    assert (bsm_greeks(CE, 100.0, 100.0, 0.5, 0.05, 0.2).rho_unit or 0.0) > 0
-    assert (bsm_greeks(PE, 100.0, 100.0, 0.5, 0.05, 0.2).rho_unit or 0.0) < 0
+    assert (bsm_greeks(CE, 100.0, 100.0, 0.5, 0.05, 0.2, 0.0).rho_unit or 0.0) > 0
+    assert (bsm_greeks(PE, 100.0, 100.0, 0.5, 0.05, 0.2, 0.0).rho_unit or 0.0) < 0
 
 
 def test_greeks_singular_at_expiry_and_zero_vol() -> None:
     expired = black76_greeks(CE, 25000.0, 25000.0, 0.0, 0.065, 0.18)
     assert expired.status == QuantStatus.EXPIRED and expired.delta is None and expired.gamma is None
-    flat = bsm_greeks(PE, 100.0, 100.0, 0.5, 0.05, 0.0)
+    flat = bsm_greeks(PE, 100.0, 100.0, 0.5, 0.05, 0.0, 0.0)
     assert flat.status == QuantStatus.UNAVAILABLE and flat.vega_unit is None
 
 
@@ -375,56 +381,233 @@ def test_american_exercise_fails_closed_422() -> None:
 # ----------------------------------------------------------------------- valuation
 
 
-def test_value_option_carries_rate_provenance_and_statuses() -> None:
-    rate = RateSelectionService().select(
+def _verified_rate(rate_pct: str = "6.5") -> RateProvenance:
+    """RateProvenance from a separately labelled simulated VERIFIED observation (selection path)."""
+    obs = MacroRateObservation(
+        source_id=_SRC,
+        benchmark_id=RateBenchmarkId.RBI_TBILL_91D,
+        raw_yield_pct=Decimal(rate_pct),
+        tenor_days=91,
+        observation_date=date(2026, 12, 9),
+        effective_date=date(2026, 12, 9),
+        publication_ts_utc=datetime(2026, 12, 9, 12, 30, tzinfo=UTC),
+        methodology_version="RBI_TBILL_91D_CUTOFF_YIELD_V1",
+        source_reference="TEST_ONLY_SIMULATED_VERIFIED_RECORD (synthetic, not real RBI data)",
+        verification_status=VerificationStatus.VERIFIED,
+    )
+    return RateSelectionService().select(
+        RatePolicy.RBI_TBILL_91D_LATEST_PUBLISHED,
+        pricing_ts_utc=_PRICING,
+        contract_days=7,
+        observations=[obs],
+        entitlement=ProviderEntitlement(
+            entitlement_id=uuid.uuid4(),
+            source_id=_SRC,
+            data_product="REFERENCE_RATES",
+            permitted_use="NON_COMMERCIAL_RESEARCH",
+            approval_status=EntitlementApprovalStatus.APPROVED,
+            effective_from=date(2020, 1, 1),
+        ),
+    )
+
+
+def _explicit_rate() -> RateProvenance:
+    return RateSelectionService().select(
         RatePolicy.USER_EXPLICIT_CONSTANT,
-        pricing_ts_utc=datetime(2026, 12, 15, 4, 0, tzinfo=UTC),
+        pricing_ts_utc=_PRICING,
         contract_days=7,
         explicit_rate_cc=0.065,
     )
-    pricing = datetime(2026, 12, 15, 4, 0, tzinfo=UTC)
-    expiry = datetime(2026, 12, 22, 10, 0, tzinfo=UTC)
+
+
+_SRC = uuid.UUID("00000000-0000-0000-0000-00000000b001")
+_PRICING = datetime(2026, 12, 15, 4, 0, tzinfo=UTC)
+_EXPIRY = datetime(2026, 12, 22, 10, 0, tzinfo=UTC)
+
+
+def test_value_option_valid_only_with_verified_rate() -> None:
+    rate = _verified_rate()
     val = value_option(
         B76,
         CE,
         underlying=25000.0,
         strike=25100.0,
-        pricing_ts_utc=pricing,
-        expiry_ts_utc=expiry,
+        pricing_ts_utc=_PRICING,
+        expiry_ts_utc=_EXPIRY,
         volatility=0.15,
         rate=rate,
     )
-    assert val.status == QuantStatus.VALID
-    assert val.rate_provenance is not None and val.rate_provenance.is_synthetic_or_manual
+    assert val.status == QuantStatus.VALID and val.reason is None
+    assert val.rate_provenance is not None and val.rate_provenance.is_verified
     assert val.theoretical_price == pytest.approx(
-        black76_price(CE, 25000.0, 25100.0, year_fraction_act365f(pricing, expiry), 0.065, 0.15)
+        black76_price(
+            CE, 25000.0, 25100.0, year_fraction_act365f(_PRICING, _EXPIRY), rate.rate_cc, 0.15
+        )
     )
     assert val.greeks.status == QuantStatus.VALID and val.calculation_version == "S3B_CORE_V1"
 
+
+def test_value_option_unverified_rates_are_degraded_never_valid() -> None:
+    explicit = value_option(
+        B76,
+        CE,
+        underlying=25000.0,
+        strike=25100.0,
+        pricing_ts_utc=_PRICING,
+        expiry_ts_utc=_EXPIRY,
+        volatility=0.15,
+        rate=_explicit_rate(),
+    )
+    assert explicit.status == QuantStatus.DEGRADED
+    assert explicit.reason == "UNVERIFIED_RATE_PROVENANCE"
+    assert explicit.greeks.status == QuantStatus.DEGRADED
+    assert explicit.theoretical_price is not None  # computed, but visibly degraded
+
+    override_rate = _verified_rate().model_copy(
+        update={
+            "verification_status": VerificationStatus.UNVERIFIED,
+            "is_research_override": True,
+        }
+    )
+    overridden = value_option(
+        BSM,
+        PE,
+        underlying=25000.0,
+        strike=25100.0,
+        pricing_ts_utc=_PRICING,
+        expiry_ts_utc=_EXPIRY,
+        volatility=0.15,
+        rate=override_rate,
+        dividend_yield=0.0,
+    )
+    assert overridden.status == QuantStatus.DEGRADED
+    assert overridden.reason == "RESEARCH_OVERRIDE_UNVERIFIED_RATE"
+    assert overridden.greeks.status == QuantStatus.DEGRADED
+
+
+def test_value_option_expiry_and_invalid_input() -> None:
+    rate = _verified_rate()
     at_expiry = value_option(
         B76,
         CE,
         underlying=25300.0,
         strike=25100.0,
-        pricing_ts_utc=expiry,
-        expiry_ts_utc=expiry,
+        pricing_ts_utc=_EXPIRY,
+        expiry_ts_utc=_EXPIRY,
         volatility=0.15,
         rate=rate,
     )
     assert at_expiry.status == QuantStatus.EXPIRED and at_expiry.theoretical_price == 200.0
     assert at_expiry.greeks.status == QuantStatus.EXPIRED
-
     invalid = value_option(
         B76,
         CE,
         underlying=-5.0,
         strike=25100.0,
-        pricing_ts_utc=pricing,
-        expiry_ts_utc=expiry,
+        pricing_ts_utc=_PRICING,
+        expiry_ts_utc=_EXPIRY,
         volatility=0.15,
         rate=rate,
     )
     assert invalid.status == QuantStatus.INVALID_INPUT and invalid.theoretical_price is None
+
+
+def test_iv_with_unverified_provenance_is_degraded_and_rate_must_match() -> None:
+    t = year_fraction_act365f(_PRICING, _EXPIRY)
+    price = black76_price(CE, 25000.0, 25000.0, t, 0.065, 0.16)
+    explicit = _explicit_rate()
+    res = implied_volatility(
+        B76,
+        CE,
+        underlying=25000.0,
+        strike=25000.0,
+        time_to_expiry_years=t,
+        rate_cc=explicit.rate_cc,
+        market_price=price,
+        rate_provenance=explicit,
+    )
+    assert res.status == QuantStatus.DEGRADED and res.reason == "UNVERIFIED_RATE_PROVENANCE"
+    assert res.implied_vol == pytest.approx(0.16, abs=1e-9)
+    verified = _verified_rate()
+    ok = implied_volatility(
+        B76,
+        CE,
+        underlying=25000.0,
+        strike=25000.0,
+        time_to_expiry_years=t,
+        rate_cc=verified.rate_cc,
+        market_price=black76_price(CE, 25000.0, 25000.0, t, verified.rate_cc, 0.16),
+        rate_provenance=verified,
+    )
+    assert ok.status == QuantStatus.VALID
+    mismatch = implied_volatility(
+        B76,
+        CE,
+        underlying=25000.0,
+        strike=25000.0,
+        time_to_expiry_years=t,
+        rate_cc=0.07,
+        market_price=price,
+        rate_provenance=verified,
+    )
+    assert mismatch.status == QuantStatus.INVALID_INPUT
+
+
+# ------------------------------------------------------------- R3: explicit BSM carry
+
+
+def test_bsm_dispatch_rejects_missing_dividend_yield_but_accepts_explicit_zero() -> None:
+    args = (BSM, CE, 100.0, 100.0, 0.5, 0.05, 0.2)
+    with pytest.raises(QuantInputError, match="explicit dividend_yield"):
+        model_price(*args)
+    with pytest.raises(QuantInputError, match="explicit dividend_yield"):
+        model_price(*args, dividend_yield=None)
+    with pytest.raises(QuantInputError, match="explicit dividend_yield"):
+        model_greeks(*args)
+    assert model_price(*args, dividend_yield=0.0) == pytest.approx(
+        bsm_price(CE, 100.0, 100.0, 0.5, 0.05, 0.2, 0.0), rel=1e-15
+    )
+    assert model_greeks(*args, dividend_yield=0.0).status == QuantStatus.VALID
+    # Black-76 still rejects non-zero carry, accepts None/0.0.
+    with pytest.raises(QuantInputError):
+        model_greeks(B76, CE, 25000.0, 25000.0, 0.1, 0.065, 0.2, dividend_yield=0.01)
+    assert model_greeks(B76, CE, 25000.0, 25000.0, 0.1, 0.065, 0.2, dividend_yield=0.0).delta
+
+
+def test_bsm_missing_carry_in_iv_and_valuation_is_invalid_input() -> None:
+    iv = implied_volatility(
+        BSM,
+        CE,
+        underlying=100.0,
+        strike=100.0,
+        time_to_expiry_years=0.5,
+        rate_cc=0.05,
+        market_price=6.3,
+    )
+    assert iv.status == QuantStatus.INVALID_INPUT and "dividend_yield" in (iv.reason or "")
+    val = value_option(
+        BSM,
+        CE,
+        underlying=100.0,
+        strike=100.0,
+        pricing_ts_utc=_PRICING,
+        expiry_ts_utc=_EXPIRY,
+        volatility=0.2,
+        rate=_verified_rate(),
+    )
+    assert val.status == QuantStatus.INVALID_INPUT and val.theoretical_price is None
+    ok = value_option(
+        BSM,
+        CE,
+        underlying=100.0,
+        strike=100.0,
+        pricing_ts_utc=_PRICING,
+        expiry_ts_utc=_EXPIRY,
+        volatility=0.2,
+        rate=_verified_rate(),
+        dividend_yield=0.0,
+    )
+    assert ok.status == QuantStatus.VALID
 
 
 # --------------------------------------------------------------- architecture boundary

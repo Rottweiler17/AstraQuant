@@ -8,12 +8,15 @@ dependencies = [
     "alembic>=1.14.0,<2.0.0",
     "duckdb>=1.1.0,<2.0.0",
     "fastapi>=0.115.0,<1.0.0",
+    "numpy>=2.1.0,<3.0.0",
     "polars>=1.14.0,<2.0.0",
     "psycopg[binary]>=3.2.0,<4.0.0",
     "pyarrow>=18.0.0,<21.0.0",
     "pydantic>=2.10.0,<3.0.0",
     "pydantic-settings>=2.6.0,<3.0.0",
+    "scipy>=1.14.0,<2.0.0",
     "sqlalchemy>=2.0.36,<3.0.0",
+    "statsmodels>=0.14.0,<1.0.0",
     "uvicorn[standard]>=0.32.0,<1.0.0",
 ]
 
@@ -46,5 +49,14 @@ plugins = ["pydantic.mypy"]
 mypy_path = "."
 
 [[tool.mypy.overrides]]
-module = ["duckdb", "duckdb.*", "pyarrow", "pyarrow.*"]
+module = [
+    "duckdb",
+    "duckdb.*",
+    "pyarrow",
+    "pyarrow.*",
+    "scipy",
+    "scipy.*",
+    "statsmodels",
+    "statsmodels.*",
+]
 ignore_missing_imports = true

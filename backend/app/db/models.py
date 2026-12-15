@@ -12,6 +12,7 @@ from sqlalchemy import (
     Date,
     DateTime,
     ForeignKey,
+    Index,
     Integer,
     Numeric,
     Text,
@@ -672,4 +673,96 @@ class OptionChainSnapshotModel(Base):
     __table_args__ = (
         CheckConstraint("cadence_sec > 0", name="ck_option_chain_cadence_pos"),
         CheckConstraint("contract_type IN ('CE', 'PE')", name="ck_option_chain_contract_type"),
+    )
+
+
+_MACRO_RATE_VERIFIED_REQUIRES_REF = (
+    "verification_status != 'VERIFIED' OR ("
+    "source_reference IS NOT NULL "
+    "AND LENGTH(TRIM(source_reference)) > 0 "
+    "AND UPPER(TRIM(source_reference)) NOT IN ('UNKNOWN', 'N/A', 'NONE'))"
+)
+
+
+class MacroRateObservationModel(Base):
+    """Sprint 3B point-in-time published discount-rate benchmark observations (ADR-006)."""
+
+    __tablename__ = "macro_rates"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    source_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid, ForeignKey("data_sources.source_id"), nullable=False
+    )
+    benchmark_id: Mapped[str] = mapped_column(Text, nullable=False)
+    raw_yield_pct: Mapped[Decimal] = mapped_column(Numeric(12, 6), nullable=False)
+    rate_cc: Mapped[Decimal] = mapped_column(Numeric(18, 12), nullable=False)
+    tenor_days: Mapped[int] = mapped_column(Integer, nullable=False)
+    observation_date: Mapped[date] = mapped_column(Date, nullable=False)
+    effective_date: Mapped[date] = mapped_column(Date, nullable=False)
+    publication_ts_utc: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    methodology_version: Mapped[str] = mapped_column(Text, nullable=False)
+    is_fallback_repeat: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    source_reference: Mapped[str] = mapped_column(
+        Text, nullable=False, default="", server_default=""
+    )
+    verification_status: Mapped[str] = mapped_column(
+        Text, nullable=False, default="UNVERIFIED", server_default="UNVERIFIED"
+    )
+    ingested_at_utc: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=lambda: datetime.now(UTC)
+    )
+
+    __table_args__ = (
+        CheckConstraint(
+            "benchmark_id IN ('RBI_TBILL_91D', 'FBIL_ON_MIBOR')",
+            name="ck_macro_rates_benchmark_id",
+        ),
+        CheckConstraint(
+            "raw_yield_pct > -5 AND raw_yield_pct < 50", name="ck_macro_rates_yield_range"
+        ),
+        CheckConstraint("tenor_days > 0", name="ck_macro_rates_tenor_pos"),
+        CheckConstraint(
+            "effective_date >= observation_date", name="ck_macro_rates_effective_after_obs"
+        ),
+        CheckConstraint(
+            "verification_status IN ('VERIFIED', 'UNVERIFIED')",
+            name="ck_macro_rates_verif_status",
+        ),
+        CheckConstraint(_MACRO_RATE_VERIFIED_REQUIRES_REF, name="ck_macro_rates_verified_ref"),
+        UniqueConstraint(
+            "benchmark_id",
+            "observation_date",
+            "methodology_version",
+            name="uq_macro_rates_benchmark_obs_method",
+        ),
+        Index("ix_macro_rates_benchmark_publication", "benchmark_id", "publication_ts_utc"),
+    )
+
+
+class QuantCalculationRunModel(Base):
+    """Deterministic replay/audit record for expensive Sprint 3B calculations."""
+
+    __tablename__ = "quant_calculation_runs"
+
+    run_id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
+    calculation_kind: Mapped[str] = mapped_column(Text, nullable=False)
+    calculation_version: Mapped[str] = mapped_column(Text, nullable=False)
+    inputs_sha256: Mapped[str] = mapped_column(Text, nullable=False)
+    seed: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
+    status: Mapped[str] = mapped_column(Text, nullable=False)
+    result_summary: Mapped[dict[str, Any]] = mapped_column(JSON_VARIANT, nullable=False)
+    created_at_utc: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=lambda: datetime.now(UTC)
+    )
+
+    __table_args__ = (
+        CheckConstraint("LENGTH(inputs_sha256) = 64", name="ck_quant_runs_sha256_len"),
+        CheckConstraint("LENGTH(TRIM(calculation_kind)) > 0", name="ck_quant_runs_kind"),
+        CheckConstraint("LENGTH(TRIM(calculation_version)) > 0", name="ck_quant_runs_version"),
+        UniqueConstraint(
+            "calculation_kind",
+            "calculation_version",
+            "inputs_sha256",
+            name="uq_quant_runs_replay_key",
+        ),
     )

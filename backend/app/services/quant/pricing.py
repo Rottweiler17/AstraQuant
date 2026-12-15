@@ -168,9 +168,9 @@ def bsm_price(
     t: float,
     rate_cc: float,
     sigma: float,
-    dividend_yield: float = 0.0,
+    dividend_yield: float,
 ) -> float:
-    """Generalized Black-Scholes-Merton European option price with continuous yield ``q``."""
+    """Generalized BSM European option price with explicit continuous yield ``q`` (required)."""
     require_option_type(contract_type)
     validate_inputs(
         underlying=spot,
@@ -206,9 +206,25 @@ def model_price(
     sigma: float,
     dividend_yield: float | None = None,
 ) -> float:
-    """Dispatch to Black-76 or BSM; ``dividend_yield`` is rejected for Black-76."""
+    """Dispatch to Black-76 or BSM.
+
+    Black-76 rejects a non-zero ``dividend_yield`` (carry lives in F). BSM requires an explicit
+    ``dividend_yield`` (``0.0`` allowed); ``None`` is rejected so a missing carry assumption is
+    never silently replaced by zero (review R3).
+    """
     if model == PricingModel.BLACK76:
         if dividend_yield not in (None, 0.0):
             raise QuantInputError("dividend_yield is not applicable to Black-76 (carry is in F)")
         return black76_price(contract_type, underlying, strike, t, rate_cc, sigma)
-    return bsm_price(contract_type, underlying, strike, t, rate_cc, sigma, dividend_yield or 0.0)
+    return bsm_price(
+        contract_type, underlying, strike, t, rate_cc, sigma, require_bsm_carry(dividend_yield)
+    )
+
+
+def require_bsm_carry(dividend_yield: float | None) -> float:
+    """Return the explicit BSM carry/dividend yield or raise ``INVALID_INPUT`` when missing."""
+    if dividend_yield is None:
+        raise QuantInputError(
+            "BSM requires an explicit dividend_yield (use 0.0 for zero carry); none supplied"
+        )
+    return dividend_yield

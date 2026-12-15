@@ -7,6 +7,13 @@ Rules enforced here:
 - FBIL hard gate: FBIL O/N MIBOR requires an APPROVED, active entitlement *and* a recorded
   executed license ``agreement_reference`` (review condition R5).
 - Staleness: observations older than ``max_staleness_days`` fail closed (``UNAVAILABLE``).
+- Verification (review R1, 2026-12-15): only VERIFIED observations are eligible by default.
+  UNVERIFIED observations are usable only through the separately named, default-off
+  ``allow_unverified_research_override``; the resulting provenance is UNVERIFIED and downstream
+  valuations are DEGRADED, never VALID.
+- Term matching (review R2): benchmark-specific. The 91-day T-Bill is term-matched within +/-7 days
+  of 91 (one weekly auction cycle). Overnight MIBOR is term-matched only for a 1-day contract;
+  every multi-day maturity priced off O/N MIBOR is an explicit term proxy.
 """
 
 import math
@@ -36,6 +43,10 @@ _POLICY_BENCHMARK: dict[RatePolicy, RateBenchmarkId] = {
     RatePolicy.FBIL_ON_MIBOR_LATEST_PUBLISHED: RateBenchmarkId.FBIL_ON_MIBOR,
 }
 _EXPLICIT_RATE_ABS_LIMIT = 1.0
+TERM_MATCH_TOLERANCE_DAYS: dict[RateBenchmarkId, int] = {
+    RateBenchmarkId.RBI_TBILL_91D: 7,
+    RateBenchmarkId.FBIL_ON_MIBOR: 0,
+}
 
 
 def simple_yield_to_continuous(raw_yield_pct: Decimal, tenor_days: int) -> float:
@@ -82,11 +93,10 @@ def require_fbil_license(entitlement: ProviderEntitlement | None, as_of: date) -
 class RateSelectionService:
     """Resolve an auditable continuous discount rate for a pricing instant."""
 
-    def __init__(self, *, max_staleness_days: int = 14, term_match_tolerance_days: int = 7) -> None:
-        if max_staleness_days <= 0 or term_match_tolerance_days < 0:
-            raise ValueError("invalid staleness / term-match configuration")
+    def __init__(self, *, max_staleness_days: int = 14) -> None:
+        if max_staleness_days <= 0:
+            raise ValueError("max_staleness_days must be positive")
         self.max_staleness_days = max_staleness_days
-        self.term_match_tolerance_days = term_match_tolerance_days
 
     def select(
         self,
@@ -98,6 +108,7 @@ class RateSelectionService:
         entitlement: ProviderEntitlement | None = None,
         explicit_rate_cc: float | None = None,
         explicit_reference: str | None = None,
+        allow_unverified_research_override: bool = False,
     ) -> RateProvenance:
         """Return ``RateProvenance`` or raise ``CapabilityError`` (HTTP 422) — never a default."""
         pricing_ts = _require_utc(pricing_ts_utc, "pricing_ts_utc")
@@ -118,13 +129,26 @@ class RateSelectionService:
                 feature=benchmark.value,
             )
 
-        eligible = [
+        published = [
             obs
             for obs in observations
             if obs.benchmark_id == benchmark
             and obs.publication_ts_utc <= pricing_ts
             and obs.effective_date <= as_of
         ]
+        eligible = (
+            published
+            if allow_unverified_research_override
+            else [o for o in published if o.verification_status == VerificationStatus.VERIFIED]
+        )
+        if published and not eligible:
+            raise CapabilityError(
+                f"Only UNVERIFIED {benchmark.value} observations are published at or before "
+                f"{pricing_ts.isoformat()}; VERIFIED provenance is required",
+                code="RATE_BENCHMARK_UNVERIFIED",
+                feature=benchmark.value,
+                details={"unverified_count": len(published)},
+            )
         if not eligible:
             raise CapabilityError(
                 f"No published {benchmark.value} observation at or before {pricing_ts.isoformat()}",
@@ -147,7 +171,8 @@ class RateSelectionService:
 
         tenor = BENCHMARK_TENOR_DAYS[benchmark]
         mismatch = abs(contract_days - tenor)
-        term_matched = mismatch <= self.term_match_tolerance_days
+        term_matched = mismatch <= TERM_MATCH_TOLERANCE_DAYS[benchmark]
+        override_used = latest.verification_status != VerificationStatus.VERIFIED
         return RateProvenance(
             benchmark_id=benchmark,
             policy=policy,
@@ -163,6 +188,7 @@ class RateSelectionService:
             is_term_proxy=not term_matched,
             tenor_mismatch_days=mismatch,
             is_synthetic_or_manual=False,
+            is_research_override=override_used,
             verification_status=latest.verification_status,
             source_reference=latest.source_reference,
         )
@@ -213,6 +239,7 @@ def record_macro_rate(
     rate_cc = Decimal(
         repr(simple_yield_to_continuous(observation.raw_yield_pct, observation.tenor_days))
     ).quantize(Decimal("1e-12"))
+    publication_utc = observation.publication_ts_utc.astimezone(UTC)
     existing = session.scalars(
         select(MacroRateObservationModel).where(
             MacroRateObservationModel.benchmark_id == observation.benchmark_id.value,
@@ -221,13 +248,46 @@ def record_macro_rate(
         )
     ).one_or_none()
     if existing is not None:
-        if Decimal(existing.raw_yield_pct) != observation.raw_yield_pct or (
-            existing.source_reference != observation.source_reference
-        ):
+        stored_pub = existing.publication_ts_utc
+        if stored_pub.tzinfo is None:  # SQLite drops tzinfo; values are stored as UTC
+            stored_pub = stored_pub.replace(tzinfo=UTC)
+        stored: dict[str, object] = {
+            "source_id": existing.source_id,
+            "benchmark_id": existing.benchmark_id,
+            "raw_yield_pct": Decimal(existing.raw_yield_pct),
+            "rate_cc": Decimal(existing.rate_cc),
+            "tenor_days": existing.tenor_days,
+            "observation_date": existing.observation_date,
+            "effective_date": existing.effective_date,
+            "publication_ts_utc": stored_pub.astimezone(UTC),
+            "methodology_version": existing.methodology_version,
+            "is_fallback_repeat": bool(existing.is_fallback_repeat),
+            "source_reference": existing.source_reference,
+            "verification_status": existing.verification_status,
+        }
+        incoming: dict[str, object] = {
+            "source_id": observation.source_id,
+            "benchmark_id": observation.benchmark_id.value,
+            "raw_yield_pct": observation.raw_yield_pct,
+            "rate_cc": rate_cc,
+            "tenor_days": observation.tenor_days,
+            "observation_date": observation.observation_date,
+            "effective_date": observation.effective_date,
+            "publication_ts_utc": publication_utc,
+            "methodology_version": observation.methodology_version,
+            "is_fallback_repeat": observation.is_fallback_repeat,
+            "source_reference": observation.source_reference,
+            "verification_status": observation.verification_status.value,
+        }
+        conflicts = sorted(k for k in incoming if incoming[k] != stored[k])
+        if conflicts:
             raise CapabilityError(
                 "Conflicting macro_rates retry for an immutable benchmark observation",
                 code="IMMUTABLE_RATE_CONFLICT",
-                details={"observation_date": observation.observation_date.isoformat()},
+                details={
+                    "observation_date": observation.observation_date.isoformat(),
+                    "conflicting_fields": conflicts,
+                },
             )
         return existing
 
@@ -239,7 +299,7 @@ def record_macro_rate(
         tenor_days=observation.tenor_days,
         observation_date=observation.observation_date,
         effective_date=observation.effective_date,
-        publication_ts_utc=observation.publication_ts_utc,
+        publication_ts_utc=publication_utc,
         methodology_version=observation.methodology_version,
         is_fallback_repeat=observation.is_fallback_repeat,
         source_reference=observation.source_reference,

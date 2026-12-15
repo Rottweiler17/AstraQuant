@@ -14,7 +14,7 @@ import pytest
 from alembic import command
 from alembic.config import Config
 from pydantic import ValidationError
-from sqlalchemy import create_engine, inspect, text
+from sqlalchemy import create_engine, inspect, select, text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
@@ -62,10 +62,21 @@ def _entitlement(
     )
 
 
+_TEST_VERIFIED_REF = "TEST_ONLY_SIMULATED_VERIFIED_RECORD (synthetic, not real RBI/FBIL data)"
+
+
 def _rbi(
-    obs: date, yield_pct: str = "6.5", published: datetime | None = None
+    obs: date,
+    yield_pct: str = "6.5",
+    published: datetime | None = None,
+    *,
+    verified: bool = False,
 ) -> MacroRateObservation:
-    # Synthetic Wednesday auction published 18:00 IST, effective next day.
+    """Synthetic RBI fixture. Default provenance is UNVERIFIED (preserved per review R1).
+
+    ``verified=True`` builds a separately labelled simulation of a VERIFIED record, used only to
+    exercise selection logic that by design accepts VERIFIED observations alone.
+    """
     pub = published or datetime(obs.year, obs.month, obs.day, 12, 30, tzinfo=UTC)
     return MacroRateObservation(
         source_id=RBI_SOURCE,
@@ -76,12 +87,14 @@ def _rbi(
         effective_date=obs,
         publication_ts_utc=pub,
         methodology_version="RBI_TBILL_91D_CUTOFF_YIELD_V1",
-        source_reference="SYNTHETIC_TEST_FIXTURE_RBI_DBIE",
-        verification_status=VerificationStatus.UNVERIFIED,
+        source_reference=_TEST_VERIFIED_REF if verified else "SYNTHETIC_TEST_FIXTURE_RBI_DBIE",
+        verification_status=(
+            VerificationStatus.VERIFIED if verified else VerificationStatus.UNVERIFIED
+        ),
     )
 
 
-def _fbil(obs: date, yield_pct: str = "6.4") -> MacroRateObservation:
+def _fbil(obs: date, yield_pct: str = "6.4", *, verified: bool = False) -> MacroRateObservation:
     return MacroRateObservation(
         source_id=FBIL_SOURCE,
         benchmark_id=RateBenchmarkId.FBIL_ON_MIBOR,
@@ -93,7 +106,10 @@ def _fbil(obs: date, yield_pct: str = "6.4") -> MacroRateObservation:
         methodology_version=(
             FBIL_METHODOLOGY_POST if obs >= date(2025, 8, 4) else FBIL_METHODOLOGY_PRE
         ),
-        source_reference="SYNTHETIC_TEST_FIXTURE_FBIL",
+        source_reference=_TEST_VERIFIED_REF if verified else "SYNTHETIC_TEST_FIXTURE_FBIL",
+        verification_status=(
+            VerificationStatus.VERIFIED if verified else VerificationStatus.UNVERIFIED
+        ),
     )
 
 
@@ -113,7 +129,10 @@ def test_simple_act365_to_continuous_exact() -> None:
 
 def test_rbi_latest_published_selection_and_term_proxy_flags() -> None:
     svc = RateSelectionService()
-    obs = [_rbi(date(2026, 12, 2), "6.40"), _rbi(date(2026, 12, 9), "6.55")]
+    obs = [
+        _rbi(date(2026, 12, 2), "6.40", verified=True),
+        _rbi(date(2026, 12, 9), "6.55", verified=True),
+    ]
     pricing = datetime(2026, 12, 15, 6, 0, tzinfo=UTC)
     prov = svc.select(
         RatePolicy.RBI_TBILL_91D_LATEST_PUBLISHED,
@@ -142,9 +161,12 @@ def test_rbi_latest_published_selection_and_term_proxy_flags() -> None:
 def test_rbi_unpublished_observation_is_never_used_lookahead_guard() -> None:
     svc = RateSelectionService()
     future_pub = _rbi(
-        date(2026, 12, 9), "9.99", published=datetime(2026, 12, 15, 12, 0, tzinfo=UTC)
+        date(2026, 12, 9),
+        "9.99",
+        published=datetime(2026, 12, 15, 12, 0, tzinfo=UTC),
+        verified=True,
     )
-    obs = [_rbi(date(2026, 12, 2), "6.40"), future_pub]
+    obs = [_rbi(date(2026, 12, 2), "6.40", verified=True), future_pub]
     prov = svc.select(
         RatePolicy.RBI_TBILL_91D_LATEST_PUBLISHED,
         pricing_ts_utc=datetime(2026, 12, 15, 6, 0, tzinfo=UTC),
@@ -163,7 +185,7 @@ def test_rbi_stale_missing_and_unentitled_fail_closed() -> None:
             RatePolicy.RBI_TBILL_91D_LATEST_PUBLISHED,
             pricing_ts_utc=pricing,
             contract_days=30,
-            observations=[_rbi(date(2026, 11, 25))],
+            observations=[_rbi(date(2026, 11, 25), verified=True)],
             entitlement=_entitlement(RBI_SOURCE),
         )
     assert stale.value.code == "RATE_BENCHMARK_STALE"
@@ -194,7 +216,7 @@ def test_rbi_stale_missing_and_unentitled_fail_closed() -> None:
             RatePolicy.RBI_TBILL_91D_LATEST_PUBLISHED,
             pricing_ts_utc=pricing,
             contract_days=30,
-            observations=[_rbi(date(2026, 12, 9))],
+            observations=[_rbi(date(2026, 12, 9), verified=True)],
             entitlement=_entitlement(FBIL_SOURCE),
         )
     assert wrong_source.value.code == "ENTITLEMENT_SOURCE_MISMATCH"
@@ -233,7 +255,7 @@ def test_fbil_with_license_and_publication_time_cutover() -> None:
     svc = RateSelectionService()
     lic = _entitlement(FBIL_SOURCE)
     day = date(2026, 12, 15)
-    obs = [_fbil(date(2026, 12, 14), "6.30"), _fbil(day, "6.45")]
+    obs = [_fbil(date(2026, 12, 14), "6.30", verified=True), _fbil(day, "6.45", verified=True)]
     # 12:00 IST: today's fixing (published 12:45 IST post-2025-08-04) is not yet visible.
     before = datetime(2026, 12, 15, 12, 0, tzinfo=UTC) - IST
     after = datetime(2026, 12, 15, 12, 45, tzinfo=UTC) - IST
@@ -264,7 +286,7 @@ def test_fbil_methodology_and_lookahead_validation() -> None:
     assert fbil_earliest_publication_utc(date(2025, 8, 4)) == datetime(
         2025, 8, 4, 7, 15, tzinfo=UTC
     )
-    base = _fbil(date(2025, 8, 4)).model_dump()
+    base = _fbil(date(2025, 8, 4), verified=True).model_dump()
     with pytest.raises(ValidationError, match="methodology_version"):
         MacroRateObservation(**{**base, "methodology_version": FBIL_METHODOLOGY_PRE})
     with pytest.raises(ValidationError, match="lookahead"):
@@ -337,7 +359,11 @@ def _session_with_sources(tmp_path: Path) -> Session:
     engine = create_engine(f"sqlite:///{tmp_path / 'rates.db'}")
     Base.metadata.create_all(engine)
     session = Session(engine)
-    for sid, name in ((RBI_SOURCE, "SYNTHETIC_RBI_DBIE"), (FBIL_SOURCE, "SYNTHETIC_FBIL")):
+    for sid, name in (
+        (RBI_SOURCE, "SYNTHETIC_RBI_DBIE"),
+        (ALT_RBI_SOURCE, "SYNTHETIC_RBI_ALT"),
+        (FBIL_SOURCE, "SYNTHETIC_FBIL"),
+    ):
         session.add(
             DataSourceModel(
                 source_id=sid,
@@ -351,7 +377,7 @@ def _session_with_sources(tmp_path: Path) -> Session:
     return session
 
 
-def test_record_macro_rate_idempotent_conflict_and_point_in_time_load(tmp_path: Path) -> None:
+def test_record_macro_rate_idempotent_and_point_in_time_load(tmp_path: Path) -> None:
     session = _session_with_sources(tmp_path)
     ent = _entitlement(RBI_SOURCE)
     first = _rbi(date(2026, 12, 2), "6.40")
@@ -362,15 +388,13 @@ def test_record_macro_rate_idempotent_conflict_and_point_in_time_load(tmp_path: 
     ).quantize(Decimal("1e-12"))
     assert record_macro_rate(session, first, ent).id == row.id  # identical retry
     record_macro_rate(session, second, ent)
-    with pytest.raises(CapabilityError) as conflict:
-        record_macro_rate(session, _rbi(date(2026, 12, 9), "7.00"), ent)
-    assert conflict.value.code == "IMMUTABLE_RATE_CONFLICT"
 
     loaded = load_published_rates(
         session, RateBenchmarkId.RBI_TBILL_91D, datetime(2026, 12, 5, tzinfo=UTC)
     )
     assert [o.raw_yield_pct for o in loaded] == [Decimal("6.400000")]
     assert loaded[0].publication_ts_utc.tzinfo is not None
+    assert loaded[0].verification_status == VerificationStatus.UNVERIFIED  # provenance preserved
 
     with pytest.raises(CapabilityError) as no_store:
         record_macro_rate(session, _rbi(date(2026, 12, 3)), _entitlement(RBI_SOURCE, storage=False))
@@ -381,6 +405,194 @@ def test_record_macro_rate_idempotent_conflict_and_point_in_time_load(tmp_path: 
         )
     assert fbil.value.code == "ENTITLEMENT_REQUIRED"
     session.close()
+
+
+ALT_RBI_SOURCE = uuid.UUID("00000000-0000-0000-0000-00000000b002")
+
+_NON_KEY_CHANGES: list[tuple[str, dict[str, object]]] = [
+    ("source_id", {"source_id": ALT_RBI_SOURCE}),
+    ("raw_yield_pct", {"raw_yield_pct": Decimal("6.41")}),
+    ("effective_date", {"effective_date": date(2026, 12, 3)}),
+    ("publication_ts_utc", {"publication_ts_utc": datetime(2026, 12, 2, 13, 0, tzinfo=UTC)}),
+    ("is_fallback_repeat", {"is_fallback_repeat": True}),
+    ("source_reference", {"source_reference": "DIFFERENT_REFERENCE"}),
+    (
+        "verification_status",
+        {"verification_status": VerificationStatus.VERIFIED, "source_reference": "RBI DBIE"},
+    ),
+]
+
+
+@pytest.mark.parametrize(
+    ("field", "change"), _NON_KEY_CHANGES, ids=[c[0] for c in _NON_KEY_CHANGES]
+)
+def test_record_macro_rate_rejects_each_conflicting_immutable_field(
+    tmp_path: Path, field: str, change: dict[str, object]
+) -> None:
+    """Review R4: any differing immutable field on the same natural key is a conflict."""
+    session = _session_with_sources(tmp_path)
+    original = _rbi(date(2026, 12, 2), "6.40")
+    record_macro_rate(session, original, _entitlement(RBI_SOURCE))
+    altered = MacroRateObservation(**{**original.model_dump(), **change})
+    ent = _entitlement(ALT_RBI_SOURCE if field == "source_id" else RBI_SOURCE)
+    with pytest.raises(CapabilityError) as exc:
+        record_macro_rate(session, altered, ent)
+    assert exc.value.code == "IMMUTABLE_RATE_CONFLICT"
+    assert field in exc.value.details["conflicting_fields"]
+    if field == "raw_yield_pct":  # derived rate_cc must also be reported
+        assert "rate_cc" in exc.value.details["conflicting_fields"]
+    stored = session.scalars(select(MacroRateObservationModel)).all()
+    assert len(stored) == 1 and Decimal(stored[0].raw_yield_pct) == Decimal("6.40")
+    session.close()
+
+
+@pytest.mark.parametrize(("column", "value"), [("rate_cc", Decimal("0.01")), ("tenor_days", 90)])
+def test_record_macro_rate_detects_tampered_stored_derived_fields(
+    tmp_path: Path, column: str, value: object
+) -> None:
+    """rate_cc and tenor_days cannot differ via a valid observation, so tamper with the row."""
+    session = _session_with_sources(tmp_path)
+    original = _rbi(date(2026, 12, 2), "6.40")
+    row = record_macro_rate(session, original, _entitlement(RBI_SOURCE))
+    setattr(row, column, value)
+    session.flush()
+    with pytest.raises(CapabilityError) as exc:
+        record_macro_rate(session, original, _entitlement(RBI_SOURCE))
+    assert exc.value.details["conflicting_fields"] == [column]
+    session.close()
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"observation_date": date(2026, 12, 3), "effective_date": date(2026, 12, 3)},
+        {"methodology_version": "RBI_TBILL_91D_CUTOFF_YIELD_V2"},
+    ],
+    ids=["observation_date", "methodology_version"],
+)
+def test_natural_key_change_is_a_new_observation_not_an_overwrite(
+    tmp_path: Path, change: dict[str, object]
+) -> None:
+    """benchmark_id/observation_date/methodology_version define identity; changing one inserts."""
+    session = _session_with_sources(tmp_path)
+    original = _rbi(date(2026, 12, 2), "6.40")
+    first = record_macro_rate(session, original, _entitlement(RBI_SOURCE))
+    record_macro_rate(
+        session,
+        MacroRateObservation(**{**original.model_dump(), **change}),
+        _entitlement(RBI_SOURCE),
+    )
+    rows = session.scalars(select(MacroRateObservationModel)).all()
+    assert len(rows) == 2
+    session.refresh(first)
+    assert first.methodology_version == "RBI_TBILL_91D_CUTOFF_YIELD_V1"
+    assert first.observation_date == date(2026, 12, 2)
+    session.close()
+
+
+# ---------------------------------------------------------------- R1: verification gate
+
+
+def test_default_selection_rejects_unverified_observations() -> None:
+    with pytest.raises(CapabilityError) as exc:
+        RateSelectionService().select(
+            RatePolicy.RBI_TBILL_91D_LATEST_PUBLISHED,
+            pricing_ts_utc=datetime(2026, 12, 15, 6, 0, tzinfo=UTC),
+            contract_days=30,
+            observations=[_rbi(date(2026, 12, 9))],  # UNVERIFIED fixture, unchanged
+            entitlement=_entitlement(RBI_SOURCE),
+        )
+    assert exc.value.code == "RATE_BENCHMARK_UNVERIFIED"
+    assert exc.value.to_payload()["status"] == "UNAVAILABLE"
+
+    with pytest.raises(CapabilityError) as fbil:
+        RateSelectionService().select(
+            RatePolicy.FBIL_ON_MIBOR_LATEST_PUBLISHED,
+            pricing_ts_utc=datetime(2026, 12, 15, 9, 0, tzinfo=UTC),
+            contract_days=1,
+            observations=[_fbil(date(2026, 12, 14))],
+            entitlement=_entitlement(FBIL_SOURCE),
+        )
+    assert fbil.value.code == "RATE_BENCHMARK_UNVERIFIED"
+
+
+def test_newer_unverified_never_displaces_older_verified_by_default() -> None:
+    obs = [_rbi(date(2026, 12, 2), "6.40", verified=True), _rbi(date(2026, 12, 9), "6.99")]
+    prov = RateSelectionService().select(
+        RatePolicy.RBI_TBILL_91D_LATEST_PUBLISHED,
+        pricing_ts_utc=datetime(2026, 12, 15, 6, 0, tzinfo=UTC),
+        contract_days=30,
+        observations=obs,
+        entitlement=_entitlement(RBI_SOURCE),
+    )
+    assert prov.raw_yield_pct == Decimal("6.40")
+    assert prov.is_verified and prov.is_research_override is False
+
+
+def test_research_override_is_explicit_and_propagates_unverified() -> None:
+    svc = RateSelectionService()
+    kwargs = {
+        "pricing_ts_utc": datetime(2026, 12, 15, 6, 0, tzinfo=UTC),
+        "contract_days": 30,
+        "observations": [_rbi(date(2026, 12, 2), "6.40", verified=True), _rbi(date(2026, 12, 9))],
+        "entitlement": _entitlement(RBI_SOURCE),
+    }
+    prov = svc.select(
+        RatePolicy.RBI_TBILL_91D_LATEST_PUBLISHED,
+        allow_unverified_research_override=True,
+        **kwargs,  # type: ignore[arg-type]
+    )
+    assert prov.raw_yield_pct == Decimal("6.5")
+    assert prov.verification_status == VerificationStatus.UNVERIFIED
+    assert prov.is_research_override is True and not prov.is_verified
+    # With the override on but a VERIFIED observation latest, no override flag is raised.
+    verified_latest = svc.select(
+        RatePolicy.RBI_TBILL_91D_LATEST_PUBLISHED,
+        allow_unverified_research_override=True,
+        pricing_ts_utc=datetime(2026, 12, 15, 6, 0, tzinfo=UTC),
+        contract_days=30,
+        observations=[_rbi(date(2026, 12, 9), verified=True)],
+        entitlement=_entitlement(RBI_SOURCE),
+    )
+    assert verified_latest.is_research_override is False
+
+
+# ---------------------------------------------------------------- R2: term matching
+
+_TERM_CASES = [
+    # (policy, contract_days, expected_matched, expected_mismatch)
+    (RatePolicy.RBI_TBILL_91D_LATEST_PUBLISHED, 1, False, 90),
+    (RatePolicy.RBI_TBILL_91D_LATEST_PUBLISHED, 2, False, 89),
+    (RatePolicy.RBI_TBILL_91D_LATEST_PUBLISHED, 7, False, 84),
+    (RatePolicy.RBI_TBILL_91D_LATEST_PUBLISHED, 30, False, 61),
+    (RatePolicy.RBI_TBILL_91D_LATEST_PUBLISHED, 91, True, 0),
+    (RatePolicy.FBIL_ON_MIBOR_LATEST_PUBLISHED, 1, True, 0),
+    (RatePolicy.FBIL_ON_MIBOR_LATEST_PUBLISHED, 2, False, 1),
+    (RatePolicy.FBIL_ON_MIBOR_LATEST_PUBLISHED, 7, False, 6),
+    (RatePolicy.FBIL_ON_MIBOR_LATEST_PUBLISHED, 30, False, 29),
+    (RatePolicy.FBIL_ON_MIBOR_LATEST_PUBLISHED, 91, False, 90),
+]
+
+
+@pytest.mark.parametrize(("policy", "days", "matched", "mismatch"), _TERM_CASES)
+def test_benchmark_specific_term_matching(
+    policy: RatePolicy, days: int, matched: bool, mismatch: int
+) -> None:
+    is_rbi = policy == RatePolicy.RBI_TBILL_91D_LATEST_PUBLISHED
+    prov = RateSelectionService().select(
+        policy,
+        pricing_ts_utc=datetime(2026, 12, 15, 9, 0, tzinfo=UTC),
+        contract_days=days,
+        observations=[
+            _rbi(date(2026, 12, 9), verified=True)
+            if is_rbi
+            else _fbil(date(2026, 12, 14), verified=True)
+        ],
+        entitlement=_entitlement(RBI_SOURCE if is_rbi else FBIL_SOURCE),
+    )
+    assert prov.is_term_matched is matched
+    assert prov.is_term_proxy is (not matched)
+    assert prov.tenor_mismatch_days == mismatch
 
 
 # ------------------------------------------------------------------------- migration 0012

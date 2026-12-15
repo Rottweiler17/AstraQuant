@@ -27,6 +27,7 @@ from backend.app.domain.quant import (
 from backend.app.services.quant.pricing import (
     QuantInputError,
     model_price,
+    require_bsm_carry,
     require_european,
     require_option_type,
     validate_inputs,
@@ -134,11 +135,16 @@ def implied_volatility(
     if price is None:
         return ImpliedVolResult(status=QuantStatus.UNAVAILABLE, reason=unusable, **base)
 
-    q = 0.0 if dividend_yield is None else dividend_yield
     try:
         require_option_type(contract_type)
-        if model == PricingModel.BLACK76 and q != 0.0:
-            raise QuantInputError("dividend_yield is not applicable to Black-76")
+        if model == PricingModel.BLACK76:
+            if dividend_yield not in (None, 0.0):
+                raise QuantInputError("dividend_yield is not applicable to Black-76")
+            q = 0.0
+        else:
+            q = require_bsm_carry(dividend_yield)
+        if rate_provenance is not None and rate_provenance.rate_cc != rate_cc:
+            raise QuantInputError("rate_cc does not match the supplied rate_provenance.rate_cc")
         validate_inputs(
             underlying=underlying,
             strike=strike,
@@ -214,8 +220,10 @@ def implied_volatility(
             **bounded,
             **base,
         )
+    degraded = rate_provenance is not None and not rate_provenance.is_verified
     return ImpliedVolResult(
-        status=QuantStatus.VALID,
+        status=QuantStatus.DEGRADED if degraded else QuantStatus.VALID,
+        reason="UNVERIFIED_RATE_PROVENANCE" if degraded else None,
         implied_vol=sigma_hat,
         iterations=int(info.iterations),
         price_residual=residual,

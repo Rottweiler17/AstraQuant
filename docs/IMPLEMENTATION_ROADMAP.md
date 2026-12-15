@@ -3,8 +3,10 @@
 **Status:**
 - **Sprint 0:** Approved.
 - **Sprint 1:** Approved.
-- **Sprint 2:** Implemented, awaiting Principal Architect sign-off.
-- **Sprint 3:** Not authorized.
+- **Sprint 2:** Approved.
+- **Sprint 3A:** Approved.
+- **Sprint 3B:** Planning completed; Slices 3B.1/3B.2 implemented with Independent Review Round 1 corrections; awaiting independent approval. Slices 3B.3–3B.5 not authorized.
+- **Sprint 4+:** Not authorized.
 
 **Authoritative Architecture:** [MASTER_ARCHITECTURE.md](MASTER_ARCHITECTURE.md)  
 **Guiding Principle:** Build cleanly in strictly bounded vertical slices. Never implement UI, unverified provider integrations, order-flow math, strategies, or ML ahead of verified contracts, capability guards, and tests.

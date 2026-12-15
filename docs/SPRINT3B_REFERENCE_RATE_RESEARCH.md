@@ -1,6 +1,6 @@
 # AstraQuant — Sprint 3B Reference Rate Verification & Discounting Methodology
 
-**Document Status:** Sprint 3B Planning Deliverable (`PROPOSED` — Awaiting Principal Architect Sign-Off)  
+**Document Status:** Sprint 3B Planning Deliverable — planning completed; Slices 3B.1/3B.2 implemented and awaiting independent architect approval (see `docs/SPRINT3B_ARCHITECT_REVIEW.md`). Implemented deviations: VERIFIED-only selection with default-off research override (IR1); benchmark-specific term matching — RBI 91d ±7 days, FBIL O/N only for 1-day contracts (IR2); FBIL requires an executed license `agreement_reference` (PR5).  
 **Scope:** Primary-Source Audit of RBI 91-Day Treasury Bill & FBIL Overnight MIBOR, Legal/Licensing Restrictions, Fallback Rules, and Discounting Policy  
 
 ---

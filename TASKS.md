@@ -1,7 +1,7 @@
 # TASKS.md — AstraQuant Implementation Roadmap & Sprint Tracker
 
-**Current Phase:** Sprint 3B PLANNING ONLY *(Sprint 3A Approved; Sprint 3B Architecture/Math/Rate/Test Plan Submitted for Review — Zero Implementation Code Written)*  
-**Gate Status:** **STOPPED AFTER SPRINT 3B PLANNING** *(Do not write Sprint 3B production code, install dependencies, or create migrations until Principal Architect signs off Sprint 3B planning deliverables.)*  
+**Current Phase:** Sprint 3B — Planning completed; Slices 3B.1 & 3B.2 implemented; Independent Review Round 1 corrections (IR1–IR5) applied; **awaiting independent architect approval**  
+**Gate Status:** **STOPPED AFTER SLICE 3B.2 CORRECTIONS** *(Slices 3B.3–3B.5 are NOT authorized. No real RBI/FBIL rate ingestion. Wait for independent architect review.)*  
 **Authoritative Architecture:** [docs/MASTER_ARCHITECTURE.md](docs/MASTER_ARCHITECTURE.md)
 
 ---
@@ -78,14 +78,35 @@
 
 ---
 
-## Sprint 3B: Quantitative Core & Volatility/Greeks Engine *(Planning Complete — Awaiting Architect Approval)*
+## Sprint 3B: Quantitative Core & Volatility/Greeks Engine *(Planning Completed — Slices 3B.1/3B.2 Implemented & Corrected — Awaiting Independent Approval)*
 
-*(Planning-only deliverables completed under strict read-only boundary; zero production code, migrations, or package installs executed.)*
+**Status summary:**
+- Planning: completed (math spec, rate research, ADR-006/007, plan, API contracts, test strategy).
+- Slices 3B.1 & 3B.2: implemented; Independent Review Round 1 corrections IR1–IR5 applied (2026-12-15).
+- Slices 3B.1 & 3B.2: **awaiting independent architect approval** (the implementer's own pre-implementation review in `docs/SPRINT3B_ARCHITECT_REVIEW.md` is not an independent approval).
+- Slices 3B.3–3B.5: **not authorized**.
+
+**Planning deliverables:**
 - [x] Primary-source reference-rate research & discounting methodology (`docs/SPRINT3B_REFERENCE_RATE_RESEARCH.md`, `ADR-006`, `docs/REFERENCE_REGISTER.md` `REF-RATE-001`..`003`) covering RBI 91-Day T-Bill & FBIL Overnight MIBOR (incl. Press Release `7/2025-26` effective `2025-08-04` and FBIL Benchmarks License Agreement gate)
 - [x] Exact mathematical specification (`docs/SPRINT3B_MATHEMATICAL_SPECIFICATION.md`, `ADR-007`) for Black-76, BSM, Brent IV solver, standardized Greeks, Vol estimators & no-extrapolation IV surface, stats & DFA/R/S Hurst, seeded Monte Carlo, and VaR/ES + Kupiec/Christoffersen backtesting
 - [x] Implementation plan (`docs/SPRINT3B_IMPLEMENTATION_PLAN.md`), API/Pydantic contracts (`docs/SPRINT3B_API_CONTRACTS.md`), and verification test strategy (`docs/SPRINT3B_TEST_STRATEGY.md`)
-- [ ] **GATE:** Principal Architect sign-off on Sprint 3B mathematical/rate plan & authorization to implement code/migrations.
-- [ ] Proposed Sprint 3B Implementation Slice (blocked pending plan approval): `numpy`/`scipy`/`statsmodels` lock, `macro_rates` migration `0012`, `services/quant/*`, `/api/v1/quant/*`, and full deterministic Pytest suite
+- [x] Implementer pre-implementation planning review (`docs/SPRINT3B_ARCHITECT_REVIEW.md` §1–3, *not* an independent approval): spec reference values re-computed; conditions PR1 (IV tolerance consistency), PR2 (non-identifiable IV → `OUT_OF_BOUNDS`), PR3 (scaled dust clamp), PR4 (migration naming), PR5 (FBIL executed-license gate) adopted.
+
+**Implementation:**
+- [x] **Slice 3B.1:** `numpy`/`scipy`/`statsmodels` locked in `uv.lock`; `backend/app/domain/quant.py` frozen contracts; Alembic `20261215_0012` (`macro_rates`, `quant_calculation_runs`) with provenance CHECKs; `services/quant/rates.py` `RateSelectionService` (explicit policy, no silent substitution, publication-time lookahead guard, FBIL methodology/publication-time validation, 14-day staleness, term-proxy flags, executed-license FBIL gate), `record_macro_rate` (idempotent, conflict-rejecting), `load_published_rates`.
+- [x] **Slice 3B.2:** `services/quant/pricing.py` (Black-76, BSM, ACT/365F, boundary/limit handling), `greeks.py` (standardized `theta_daily`/`theta_annual`, `vega_1pct`/`vega_unit`, `rho_1pct`/`rho_unit`), `iv_solver.py` (strict bounds, identifiability check, `brentq` + residual verification, BBO/LTP provenance), `valuation.py` (price + Greeks + rate provenance).
+- [x] **Independent Review Round 1 corrections (`docs/SPRINT3B_ARCHITECT_REVIEW.md` §5):**
+  - IR1: VERIFIED-only rate selection by default (`RATE_BENCHMARK_UNVERIFIED`); separately named, default-off `allow_unverified_research_override`; new `QuantStatus.DEGRADED`; `value_option()` and IV return `DEGRADED` (never `VALID`) on any UNVERIFIED rate provenance; IV rejects `rate_cc` ≠ `rate_provenance.rate_cc`.
+  - IR2: benchmark-specific term matching (`RBI_TBILL_91D` ±7 days of 91; `FBIL_ON_MIBOR` matched only for a 1-day contract).
+  - IR3: BSM requires explicit `dividend_yield` (`None` → `INVALID_INPUT`; `0.0` valid) across dispatch, pricing, Greeks, IV and `value_option`; Black-76 still rejects non-zero carry.
+  - IR4: `record_macro_rate()` compares all 12 immutable persisted fields; conflicts list `conflicting_fields`.
+  - IR5: documentation consistency (this file, plan, review, API contracts, README).
+- [x] Tests: `tests/test_sprint3b_rates_and_migration.py` (39) and `tests/test_sprint3b_pricing_greeks_iv.py` (196) — full suite `300 passed`, `ruff` clean, `mypy` clean (62 files); frontend typecheck/lint/test (7)/build passing.
+- [ ] **GATE:** Independent architect approval of Slices 3B.1/3B.2 & authorization for Slice 3B.3 (volatility & statistics/Hurst).
+- [ ] Slice 3B.3: `volatility.py` (CC, Parkinson, intraday RV, no-extrapolation IV surface), `statistics.py` (moments, Ljung-Box, ADF/KPSS, DFA on increments per R6, R/S, bootstrap CI)
+- [ ] Slice 3B.4: `monte_carlo.py` (PCG64 GBM/MJD/block bootstrap), `risk_metrics.py` (Hist/Normal/t/MC VaR-ES + Kupiec/Christoffersen)
+- [ ] Slice 3B.5: `/api/v1/quant/*` read-only routes + frontend IV/Greeks/risk provenance panel
+- [ ] Live PostgreSQL/TimescaleDB: `uv run alembic upgrade head` + `uv run alembic current` for `20261215_0012` on the local Docker database — **not yet verified** (only SQLite migration tests and SQLite CLI upgrade have run).
 
 ---
 

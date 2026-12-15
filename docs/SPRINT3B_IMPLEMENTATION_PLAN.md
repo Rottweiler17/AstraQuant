@@ -1,11 +1,13 @@
 # AstraQuant — Sprint 3B Implementation Plan
 
-**Document Status:** Sprint 3B Planning Deliverable (`PROPOSED` — Awaiting Principal Architect Sign-Off)  
-**Scope:** Backend Module Layout, Dependency Proposals, Service Boundaries, Storage Justification, Caching, Provenance & Delivery Sequence (`ZERO` Production Code Written Yet)  
+**Document Status:** Sprint 3B Planning Deliverable — planning completed. Slices 3B.1 and 3B.2 are **implemented** (with Independent Review Round 1 corrections) and **awaiting independent architect approval**. Slices 3B.3–3B.5 are **not authorized**.  
+**Scope:** Backend Module Layout, Dependencies, Service Boundaries, Storage Justification, Caching, Provenance & Delivery Sequence  
+
+> **Implementation status (2026-12-15):** `numpy`, `scipy`, `statsmodels` are installed and locked; migration `20261215_0012` exists; `domain/quant.py` and `services/quant/{rates,pricing,greeks,iv_solver,valuation}.py` are implemented and tested. `volatility.py`, `statistics.py`, `monte_carlo.py`, `risk_metrics.py`, `facade.py` and `api/v1/quant.py` are **not** implemented.
 
 ---
 
-## 1. Proposed Python Dependency Additions (`PROPOSED` — Not Installed Yet)
+## 1. Python Dependency Additions (Installed & Locked in Slice 3B.1)
 
 Per `ADR-005`, `numpy`, `scipy`, and `statsmodels` are approved in the target stack (`docs/RESEARCH_METHODOLOGY.md`), while `pyproject.toml` currently pins only Sprint 1–3A packages. Once Sprint 3B implementation is authorized:
 - Add to `pyproject.toml` + lock via `uv lock`:
@@ -26,14 +28,15 @@ backend/app/
 ├── db/
 │   ├── models.py                   # Add MacroRateObservationModel, QuantCalculationRunModel (audit/caching)
 │   └── migrations/versions/
-│       └── 20261208_0012_sprint3b_macro_rates_and_quant_runs.py   # Proposed forward-only migration
+│       └── 20261215_0012_sprint3b_macro_rates_and_quant_runs.py   # Implemented (3B.1)
 ├── services/
 │   └── quant/
 │       ├── __init__.py
-│       ├── rates.py                # RateSelectionService (RBI 91d T-Bill / FBIL O/N MIBOR entitlement & point-in-time gate)
-│       ├── pricing.py              # Pure deterministic Black-76 & BSM pricing + parity validation
-│       ├── greeks.py               # Pure analytical Delta/Gamma/Theta/Vega/Rho + finite-difference cross-check
-│       ├── iv_solver.py            # Bracketed Brent IV solver, no-arbitrage bounds, explicit status taxonomy
+│       ├── rates.py                # Implemented: RateSelectionService (VERIFIED-only default, research override, benchmark-specific term matching, FBIL license gate)
+│       ├── pricing.py              # Implemented: Black-76 & BSM (BSM requires explicit dividend_yield)
+│       ├── greeks.py               # Implemented: analytical Greeks with standardized scaling
+│       ├── iv_solver.py            # Implemented: bracketed Brent IV, bounds, identifiability, DEGRADED on unverified rate
+│       ├── valuation.py            # Implemented: price + Greeks + RateProvenance (VALID only on VERIFIED rates)
 │       ├── volatility.py           # Historical CC, Parkinson, intraday Realized Vol, & no-extrapolation IV surface
 │       ├── statistics.py           # Moments, Jarque-Bera, Ljung-Box, ADF/KPSS, DFA & R/S Hurst + bootstrap CI
 │       ├── monte_carlo.py          # Seeded PCG64 GBM, Merton Jump-Diffusion & Stationary Block Bootstrap
@@ -82,3 +85,12 @@ backend/app/
 | `macro_rates` table & strict FBIL license block | **`PROPOSED` / `BLOCKED`** | Mitigates legal risk from unlicensed FBIL valuation usage (`ADR-006`) |
 | Exact historical RBI 91d & pre-`2025-08-04` FBIL bulk ingestion | **`BLOCKED`** | Awaits DBIE verified batch ingestion spec / FBIL license agreement |
 | UI charting enhancements (IV smile/surface view) | **`PROPOSED`** | Strictly downstream of verified backend contracts & badges |
+
+---
+
+## 7. Rate-Selection Rules as Implemented (Independent Review Round 1)
+
+- **Verification:** only `VERIFIED` observations are selectable by default; UNVERIFIED-only data → `RATE_BENCHMARK_UNVERIFIED` (`422`). `allow_unverified_research_override=True` (default off) permits UNVERIFIED data, sets `is_research_override=True`, and every downstream valuation/IV is `DEGRADED`.
+- **Term matching (benchmark-specific):** `RBI_TBILL_91D` is term-matched only when `|contract_days − 91| ≤ 7` (one weekly auction cycle). `FBIL_ON_MIBOR` is term-matched only for a 1-day contract; any multi-day option priced off O/N MIBOR is `is_term_proxy=True` with `tenor_mismatch_days` reported. A proxy is never labelled matched.
+- **BSM carry:** BSM requires an explicit `dividend_yield` (`0.0` allowed); `None` is rejected as `INVALID_INPUT`. Black-76 rejects non-zero `dividend_yield`.
+- **Immutable ingestion:** `record_macro_rate()` treats `(benchmark_id, observation_date, methodology_version)` as identity and rejects any retry differing in any other persisted field (`IMMUTABLE_RATE_CONFLICT`, with `conflicting_fields`).
