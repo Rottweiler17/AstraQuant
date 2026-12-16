@@ -6,7 +6,122 @@ This document maintains a structured, copy-paste-ready engineering status report
 
 ---
 
-## Latest Report — Sprint 3B: Slice 3B.5 (API & Terminal Integration)
+## Latest Report — Sprint 3B: Slice 3B.5 Correction R15 (Cache Prevention on Quant Responses)
+
+```markdown
+# AstraQuant — Sprint 3B Slice 3B.5 Correction Report (R15)
+Date: 2026-12-16 | Phase: Sprint 3B, Slice 3B.5 correction R15 | Status: STOPPED — AWAITING INDEPENDENT ARCHITECT REVIEW
+Slices 3B.1–3B.4: APPROVED and CLOSED — engine modules unchanged (SHA-256 pins pass). R13–R14: accepted as implemented, pending final review — behaviour and tests unchanged.
+Not implemented (not authorized): Sprint 4, route-method changes, migrations, engine changes, new dependencies.
+
+## 0. Input
+R15 — quant GET responses (positions, risk estimates, valuation assumptions, research results) carried no server-side cache-prevention headers; only the frontend used cache: "no-store".
+
+## 1. Defect reproduced before fixing
+With the new tests and the fix removed (middleware unregistered, 500 header removed), 11 of 14 new tests fail: no Cache-Control / Pragma on 200, engine-status 200, request-validation 422, QuantRequestError 422, CapabilityError 422, R13 FUTURE_DATED_INPUT, R14 QUERY_TOO_LARGE (with and without Origin), /quant 404, CORS preflight and the generic 500. The 3 passing ones are the constant check and the two non-quant assertions.
+
+## 2. Correction (backend/app/main.py only)
+- `QUANT_NO_STORE_HEADERS = {"Cache-Control": "no-store, private", "Pragma": "no-cache"}`.
+- `QuantNoStoreMiddleware` (pure ASGI, no dependency): for HTTP requests whose path starts with /api/v1/quant it wraps `send` and sets both headers on the `http.response.start` message, replacing any cache header set further in (never duplicated).
+- Registered last, so it is the outermost user middleware: order is QuantNoStore → CORS → QuantQueryLimit → router. It therefore covers route responses, every exception-handler response (RequestValidationError, QuantRequestError incl. R13 FUTURE_DATED_INPUT, CapabilityError, ValueError), the early R14 QUERY_TOO_LARGE response, /quant 404s and CORS preflights.
+- Starlette sends the generic `Exception` handler's 500 from ServerErrorMiddleware, which sits outside all user middleware, so the /quant branch of that handler passes `headers=QUANT_NO_STORE_HEADERS` itself. Body unchanged (fixed INTERNAL_ERROR, no internals).
+- Non-quant routes: no header added (health route and a non-quant 404 asserted without Cache-Control / Pragma). Route methods, CORS settings, R13/R14 logic unchanged.
+
+## 3. Files changed
+- backend/app/main.py (constant, middleware, registration, 500 headers)
+- tests/test_sprint3b5_r15_cache_headers.py (new, 14 tests)
+- Docs: SPRINT3B_API_CONTRACTS.md (§4.2 cache prevention), SPRINT3B_ARCHITECT_REVIEW.md (status note, §13 heading, new §14), SPRINT3B_TEST_STRATEGY.md (§7.4), TASKS.md, this report (R13–R14 report archived), for Zip.md (zip AstraQuant_Sprint3B_Slice5_R15.zip; new test file required).
+- Unchanged: backend/app/api/v1/quant.py, every services/quant engine, domain modules, facade.py, frontend, migrations (head 20261215_0012), tests/test_sprint3b5_r13_r14.py and all earlier tests.
+
+## 4. Tests added (tests/test_sprint3b5_r15_cache_headers.py; server clock fixed at 2025-05-21 12:00 UTC)
+Each asserts exactly one `Cache-Control: no-store, private` and one `Pragma: no-cache`:
+1. successful price-and-greeks 200; 2. monte-carlo/simulate 200 carrying engine status INVALID_INPUT; 3. request-validation 422 (non-numeric strike); 4. QuantRequestError 422 (naive timestamp); 5. CapabilityError 422 (FBIL_ON_MIBOR_LATEST_PUBLISHED without entitlement, status UNAVAILABLE); 6. R13 FUTURE_DATED_INPUT 422; 7. R14 QUERY_TOO_LARGE 422; 8. R14 422 with Origin (CORS allow-origin also present); 9. unknown /quant path 404; 10. unexpected error 500 (value_option patched to raise; no internal text leaked); 11. CORS preflight OPTIONS on a /quant path (allow-origin also present).
+Plus: header constant check; /api/v1/health 200 and a non-quant 404 have neither header (unchanged). No test skipped.
+Container run: 671 passed (657 + 14); ruff check . clean; mypy backend clean (70 files).
+
+## 5. Verification on the developer machine
+scripts\verify_and_package.cmd, logs\verify_latest.log, run 2026-12-16 13:52:47–13:58:05 IST, all 23 steps exit code 0.
+- docker compose up -d -> exit 0; docker compose ps -> astraquant_timescaledb Up 15 hours (healthy), 0.0.0.0:5433->5432
+- uv sync -> Resolved 58 packages, Checked 56 packages (no changes)
+- Dev DB: uv run alembic upgrade head -> no pending migrations; uv run alembic current -> 20261215_0012 (head)
+- Fresh disposable TimescaleDB (Docker-assigned 127.0.0.1:64575, removed afterwards; dev DB untouched): upgrade head from empty -> 20261215_0012 (head) -> downgrade 20261208_0011 -> upgrade head -> 20261215_0012 (head); psql: PASS ck_macro_rates_benchmark_id, PASS ck_macro_rates_verified_ref, PASS ck_quant_runs_sha256_len
+- Dev DB re-check -> 20261215_0012 (head) unchanged
+- uv run pytest -q -> 671 passed, 1 warning in 150.51s (0:02:30) (657 previous + 14 R15; warning is the pre-existing StarletteDeprecationWarning). Approved-module SHA-256 pins pass; R13–R14 tests unchanged and passing.
+- uv run ruff check . -> All checks passed!
+- uv run mypy backend -> Success: no issues found in 70 source files
+- npm run typecheck -> exit 0; npm run lint -> exit 0
+- npm test -> Test Files 2 passed (2); Tests 19 passed (19) (frontend unchanged in this round)
+- npm run build -> Compiled successfully; 9/9 static pages; /quant 10.7 kB
+- Architect ZIP -> D:\Trading\AstraQuant_Sprint3B_Slice5_R15.zip, TOTAL_ENTRIES 176, FORBIDDEN_ENTRIES: 0 (rebuilt by scripts\package_only.cmd after this report was written)
+- Not run: `ruff format --check` on the whole repo (not part of the script; main.py and the new test file were checked individually: already formatted). No other check skipped.
+
+## 6. Requested Next Step
+Independent architect review of Slice 3B.5 after R13–R15. STOP: Sprint 4 not authorized.
+```
+
+---
+
+## Archive — Sprint 3B Slice 3B.5 Corrections R13–R14 Report (accepted as implemented, pending final review; R15 requested)
+
+```markdown
+# AstraQuant — Sprint 3B Slice 3B.5 Correction Report (R13–R14)
+Date: 2026-12-16 | Phase: Sprint 3B, Slice 3B.5 corrections R13–R14 | Status: STOPPED — AWAITING INDEPENDENT ARCHITECT REVIEW
+Slices 3B.1–3B.4: APPROVED and CLOSED — engine modules unchanged (SHA-256 pins pass). Rest of Slice 3B.5 unchanged.
+Not implemented (not authorized): Sprint 4, POST/PUT/PATCH/DELETE routes, forward-reference / chain-analytics / IV-surface engines, broker or virtual execution, ML / agents, migrations.
+
+## 0. Input
+R13 — standalone pricing/rate/Monte Carlo routes did not reject valuation timestamps later than server time.
+R14 — no backend query-string size guard on /api/v1/quant.
+
+## 1. Defect reproduced before fixing
+- R13: with the new tests and the guard disabled (bar loader only), 14 of 28 new tests fail: future pricing_ts_utc / as_of_utc returned 200 on rates/resolve, price-and-greeks, implied-volatility and monte-carlo/simulate (future, +1 µs boundary, +05:30 offset cases), a pricing time at a later rate publication was accepted, and engines ran on future timestamps.
+- R14: nothing limited the query string; a 200-leg option_leg list reached parsing and the leg parser.
+
+## 2. Corrections
+R13 (backend/app/api/v1/quant.py):
+- `_utc_now()` — server UTC clock, module-level so tests inject a fixed instant.
+- `_point_in_time(name, ts)` — aware required (naive → 422 INVALID_INPUT "must be timezone-aware"), normalized to UTC, rejected when later than `_utc_now()` (422 FUTURE_DATED_INPUT; equality allowed). Returns (ts_utc, now).
+- Applied to rates/resolve, options/price-and-greeks, options/implied-volatility (pricing_ts_utc), monte-carlo/simulate (as_of_utc), and the bar loader `_load` (as_of_utc; same rule as before, now shared). Runs before any rate lookup or engine call.
+- Consequences: rate publications used are ≤ pricing_ts_utc ≤ now; IV quotes ≤ pricing_ts_utc (unchanged); Monte Carlo inputs observed after as_of keep the approved engine's INVALID_INPUT status. expiry_ts_utc is a contract term and may be in the future.
+R14 (backend/app/main.py):
+- `MAX_QUANT_QUERY_BYTES = 8192`; `QuantQueryLimitMiddleware` (pure ASGI) measures the raw, percent-encoded query string of /api/v1/quant requests before routing or parsing; larger → 422 {"error":"QUERY_TOO_LARGE","message","status":"INVALID_INPUT","details":{"query_bytes","max_query_bytes"}}. No truncation or partial parsing; no data load or computation runs.
+- Registered inside CORSMiddleware, so the 422 carries CORS headers; CORS methods unchanged (GET/HEAD/OPTIONS); non-quant routes untouched. No new dependency.
+
+## 3. Files changed
+- backend/app/api/v1/quant.py (`_utc_now`, `_point_in_time`, 5 call sites), backend/app/main.py (middleware + registration)
+- tests/test_sprint3b5_r13_r14.py (new, 28 tests)
+- Docs: SPRINT3B_API_CONTRACTS.md (§4.2 query limit, §4.4 point-in-time rule), SPRINT3B_ARCHITECT_REVIEW.md (status note corrected, §13), SPRINT3B_TEST_STRATEGY.md (§7.3), SPRINT3B_IMPLEMENTATION_PLAN.md and SPRINT3B_MATHEMATICAL_SPECIFICATION.md (stale status lines corrected), TASKS.md, this report (3B.5 report archived), for Zip.md (zip AstraQuant_Sprint3B_Slice5_R13_R14.zip; new test file required).
+- Unchanged: every services/quant engine, domain modules, facade.py, frontend, migrations (head 20261215_0012), tests/test_sprint3b5_quant_api.py and all earlier tests.
+
+## 4. Tests added (tests/test_sprint3b5_r13_r14.py; server clock fixed at 2025-05-21 12:00 UTC)
+For each of rates/resolve, price-and-greeks, implied-volatility (pricing_ts_utc) and monte-carlo/simulate (as_of_utc): future (+1 day) → FUTURE_DATED_INPUT; exact boundary (= now → 200; now + 1 µs → FUTURE_DATED_INPUT); historical (now − 2 days) → 200; naive → INVALID_INPUT; +05:30 offset of the same instant → 200, +1 s → FUTURE_DATED_INPUT.
+Plus: a rate published 30 min after now is not used (resolved yield 6.5, publication ≤ now) and a pricing time at that publication is rejected; an MC sigma observed after as_of → engine INVALID_INPUT; engines (value_option, simulate_gbm) not called on rejection.
+R14: query of exactly 8192 bytes passes the guard (200); 8193 bytes → QUERY_TOO_LARGE with sizes; 200 repeated option_leg values rejected whole with loader / leg parser / VaR / simulation spies never called; CORS allow-origin header present on the 422; /api/v1/health with a 16 KiB query → 200 (unchanged).
+Container run: 657 passed (629 + 28); ruff check . clean; mypy backend clean (70 files).
+
+## 5. Verification on the developer machine
+scripts\verify_and_package.cmd, logs\verify_latest.log, run 2026-12-16 13:27:21–13:35:41 IST, all 23 steps exit code 0.
+- docker compose up -d -> exit 0; docker compose ps -> astraquant_timescaledb Up 14 hours (healthy), 0.0.0.0:5433->5432
+- uv sync -> Resolved 58 packages, Checked 56 packages (no changes)
+- Dev DB: uv run alembic upgrade head -> no pending migrations; uv run alembic current -> 20261215_0012 (head)
+- Fresh disposable TimescaleDB (Docker-assigned 127.0.0.1:49682, removed afterwards; dev DB untouched): upgrade head from empty -> 20261215_0012 (head) -> downgrade 20261208_0011 -> upgrade head -> 20261215_0012 (head); psql: PASS ck_macro_rates_benchmark_id, PASS ck_macro_rates_verified_ref, PASS ck_quant_runs_sha256_len
+- Dev DB re-check -> 20261215_0012 (head) unchanged
+- uv run pytest -q -> 657 passed, 1 warning in 260.88s (0:04:20) (629 previous + 28 R13–R14; warning is the pre-existing StarletteDeprecationWarning). Approved-module SHA-256 pins pass; earlier 3B.5 tests unchanged and passing.
+- uv run ruff check . -> All checks passed!
+- uv run mypy backend -> Success: no issues found in 70 source files
+- npm run typecheck -> exit 0; npm run lint -> exit 0
+- npm test -> Test Files 2 passed (2); Tests 19 passed (19) (frontend unchanged in this round)
+- npm run build -> Compiled successfully; 9/9 static pages; /quant 10.7 kB
+- Architect ZIP -> D:\Trading\AstraQuant_Sprint3B_Slice5_R13_R14.zip, TOTAL_ENTRIES 175, FORBIDDEN_ENTRIES: 0 (rebuilt by scripts\package_only.cmd after this report was written)
+- Not run: `ruff format --check` on the whole repo (not part of the script; new/changed Python files were formatted individually). No other check skipped.
+
+## 6. Requested Next Step
+Independent architect review of Slice 3B.5 after R13–R14. STOP: Sprint 4 not authorized.
+```
+
+---
+
+## Archive — Sprint 3B Slice 3B.5 Implementation Report (reviewed: corrections R13–R14 requested)
 
 ```markdown
 # AstraQuant — Sprint 3B Slice 3B.5 Implementation Report

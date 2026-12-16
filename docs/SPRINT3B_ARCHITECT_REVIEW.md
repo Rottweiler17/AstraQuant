@@ -1,6 +1,6 @@
 # AstraQuant — Sprint 3B Implementer Planning Review & Independent Review Corrections
 
-> **Status note (updated 2026-12-15):** §1–§4 are the **implementer's own** pre-implementation review of the planning documents. They are **not** an independent approval. Independent Review Round 1 findings and their corrections are recorded in §5 (labelled IR1–IR5). Slices 3B.1–3B.3 were subsequently **APPROVED and CLOSED** (§7, and 2026-12-15 after R11); Slice 3B.4 is implemented (§10) and awaiting independent review; Slice 3B.5 is **not authorized**. To avoid confusion with the independent findings, the implementer's conditions below are referred to as PR1–PR7 elsewhere (PR*n* = R*n* in the table).
+> **Status note (updated 2026-12-15):** §1–§4 are the **implementer's own** pre-implementation review of the planning documents. They are **not** an independent approval. Independent Review Round 1 findings and their corrections are recorded in §5 (labelled IR1–IR5). Slices 3B.1–3B.4 were subsequently **APPROVED and CLOSED** (3B.3 after R11, 3B.4 after R12, §7–§11); Slice 3B.5 is implemented (§12) with corrections R13–R14 (§13, accepted as implemented pending final review) and R15 (§14), awaiting independent review; Sprint 4 is **not authorized**. To avoid confusion with the independent findings, the implementer's conditions below are referred to as PR1–PR7 elsewhere (PR*n* = R*n* in the table).
 
 **Reviewer (§1–§4):** Implementer (Claude), 2026-12-15
 **Scope reviewed:** `SPRINT3B_MATHEMATICAL_SPECIFICATION.md`, `SPRINT3B_IMPLEMENTATION_PLAN.md`, `SPRINT3B_API_CONTRACTS.md`, `SPRINT3B_TEST_STRATEGY.md`, `SPRINT3B_REFERENCE_RATE_RESEARCH.md`, `ADR-006`, `ADR-007`, existing Sprint 1–3A code (`domain/`, `db/models.py`, migrations `0001`–`0011`).
@@ -175,7 +175,7 @@ Decision points for the independent reviewer: (a) `USER_EXPLICIT_CONSTANT` carri
 
 ---
 
-## 12. Slice 3B.5 — API & Terminal Integration (2026-12-16, awaiting independent review)
+## 12. Slice 3B.5 — API & Terminal Integration (2026-12-16; corrections in §13)
 
 **Delivered:** eight read-only `GET /api/v1/quant/*` routes (`backend/app/api/v1/quant.py`), a thin data/rate facade (`backend/app/services/quant/facade.py`), `QuantRequestError` and `/quant` error handlers, and the `/quant` terminal view with five panels. Contracts in `SPRINT3B_API_CONTRACTS.md` §4; deviations in §4.3.
 
@@ -192,3 +192,24 @@ Decision points for the independent reviewer: (a) `USER_EXPLICIT_CONSTANT` carri
 - **O2 — `RateSelectionService` accepts a blank or sentinel `explicit_reference`** for `USER_EXPLICIT_CONSTANT` (blank becomes the label `USER_EXPLICIT_CONSTANT`; `"UNKNOWN"` is kept). Not a calculation defect; the API blocks it (decision 3). Engine unchanged.
 
 **Preservation:** no change to any 3B.1–3B.4 engine module or test; SHA-256 pins pass; no migration (head `20261215_0012`).
+
+
+---
+
+## 13. Independent Review Corrections R13–R14 (2026-12-16; accepted as implemented, pending final review)
+
+**R13 — future-dated valuation timestamps.** The bar loader rejected an `as_of_utc` after server time, but `rates/resolve`, `options/price-and-greeks`, `options/implied-volatility` (`pricing_ts_utc`) and `monte-carlo/simulate` (`as_of_utc`) did not. A shared `_point_in_time(name, ts)` now requires a timezone-aware value (naive → 422 `INVALID_INPUT`), normalizes it to UTC and rejects anything later than server UTC time (422 `FUTURE_DATED_INPUT`; equality allowed). The clock is a module-level `_utc_now()` so tests inject a fixed instant. The bar loader uses the same helper (same rule as before). Effects: published rates are read only with `publication_ts_utc ≤ pricing_ts_utc ≤ now`; IV quotes stay `≤ pricing_ts_utc`; Monte Carlo market inputs observed after `as_of_utc` are still refused by the approved engine (`INVALID_INPUT` status). Rejections happen before any engine call.
+
+**R14 — query-string size limit.** `QuantQueryLimitMiddleware` (pure ASGI, in `main.py`) checks the raw, percent-encoded query string of every `/api/v1/quant` request against `MAX_QUANT_QUERY_BYTES = 8192` before routing or parsing. Larger requests get 422 `{"error":"QUERY_TOO_LARGE","status":"INVALID_INPUT","details":{"query_bytes","max_query_bytes"}}`; nothing is truncated or partially parsed, so oversized repeated `option_leg` lists are rejected whole and no data load or calculation runs. It is registered inside the CORS middleware, so the 422 carries CORS headers; GET-only routing and other routes are unchanged. No dependency added. (The ASGI server's own request-line limit still applies above this.)
+
+**Scope:** `backend/app/api/v1/quant.py`, `backend/app/main.py`, new `tests/test_sprint3b5_r13_r14.py` (28 tests), docs. No engine, migration, route-method or frontend change; SHA-256 pins pass.
+
+## 14. Independent Review Correction R15 — Cache Prevention (2026-12-16, awaiting independent review)
+
+**Finding.** Quant routes are GET and their responses can hold portfolio positions, risk estimates, valuation assumptions and research results. The frontend fetches with `cache: "no-store"`, but the backend did not send cache-prevention headers, so a shared cache could keep these responses.
+
+**Correction.** `QuantNoStoreMiddleware` (pure ASGI, in `main.py`, no dependency) wraps `send` for every HTTP request whose path starts with `/api/v1/quant` and sets `Cache-Control: no-store, private` and `Pragma: no-cache` on the response start message, replacing any cache header set further in. It is registered last, so it is the outermost user middleware: it covers route responses, every exception-handler response (request validation, `QuantRequestError` including R13 `FUTURE_DATED_INPUT`, `CapabilityError`), the early R14 `QUERY_TOO_LARGE` response from `QuantQueryLimitMiddleware`, CORS preflights and 404s. Starlette sends the generic `Exception` handler's 500 from `ServerErrorMiddleware`, which sits outside all user middleware, so that `/quant` handler passes the same header constant (`QUANT_NO_STORE_HEADERS`) itself. Non-quant routes are untouched (health route asserted without `Cache-Control`/`Pragma`).
+
+**Unchanged.** Route methods (GET only), R13/R14 behaviour and their tests, CORS configuration, approved engines and their SHA-256 pins, migrations, frontend.
+
+**Scope:** `backend/app/main.py`, new `tests/test_sprint3b5_r15_cache_headers.py` (14 tests), docs.

@@ -214,6 +214,11 @@ def _aware(name: str, ts: datetime) -> datetime:
     return ts.astimezone(UTC)
 
 
+def _utc_now() -> datetime:
+    """Server UTC clock (module-level so tests can inject a fixed instant)."""
+    return datetime.now(UTC)
+
+
 def _not_after(name: str, ts: datetime, cutoff_name: str, cutoff: datetime) -> None:
     if ts > cutoff:
         raise QuantRequestError(
@@ -221,6 +226,17 @@ def _not_after(name: str, ts: datetime, cutoff_name: str, cutoff: datetime) -> N
             f"{cutoff_name}={cutoff.isoformat()}",
             code="FUTURE_DATED_INPUT",
         )
+
+
+def _point_in_time(name: str, ts: datetime) -> tuple[datetime, datetime]:
+    """R13: aware -> UTC, and not later than server UTC time (equality allowed).
+
+    Returns ``(ts_utc, now_utc)``. Shared by every valuation / as-of timestamp on this router.
+    """
+    ts_utc = _aware(name, ts)
+    now = _utc_now()
+    _not_after(name, ts_utc, "server time", now)
+    return ts_utc, now
 
 
 def _real_source(name: str, value: str | None) -> str:
@@ -281,9 +297,7 @@ def _load(
     as_of_utc: datetime,
     lookback_bars: int,
 ) -> BarWindow:
-    as_of = _aware("as_of_utc", as_of_utc)
-    now = datetime.now(UTC)
-    _not_after("as_of_utc", as_of, "server time", now)
+    as_of, now = _point_in_time("as_of_utc", as_of_utc)
     return load_bar_window(
         db,
         canonical_symbol=canonical_symbol,
@@ -426,7 +440,7 @@ def resolve_rate_route(
     prov = _rate(
         db,
         policy=rate_policy,
-        pricing_ts_utc=_aware("pricing_ts_utc", pricing_ts_utc),
+        pricing_ts_utc=_point_in_time("pricing_ts_utc", pricing_ts_utc)[0],
         contract_days=contract_days,
         explicit_rate_cc=explicit_rate_cc,
         explicit_reference=explicit_reference,
@@ -455,7 +469,7 @@ def price_and_greeks(
     allow_unverified_research_override: bool = False,
 ) -> PriceAndGreeksResponse:
     """European Black-76 / BSM price and standardized Greeks via ``valuation.value_option``."""
-    pricing = _aware("pricing_ts_utc", pricing_ts_utc)
+    pricing, _ = _point_in_time("pricing_ts_utc", pricing_ts_utc)
     expiry = _aware("expiry_ts_utc", expiry_ts_utc)
     if model == PricingModel.BSM and dividend_yield is None:
         raise QuantRequestError("BSM requires an explicit dividend_yield (0.0 allowed)")
@@ -516,7 +530,7 @@ def implied_volatility_route(
     allow_unverified_research_override: bool = False,
 ) -> ImpliedVolatilityResponse:
     """Bracketed Brent implied volatility via ``iv_solver.implied_volatility``."""
-    pricing = _aware("pricing_ts_utc", pricing_ts_utc)
+    pricing, _ = _point_in_time("pricing_ts_utc", pricing_ts_utc)
     expiry = _aware("expiry_ts_utc", expiry_ts_utc)
     quote_ts = _aware("quote_ts_utc", quote_ts_utc)
     _not_after("quote_ts_utc", quote_ts, "pricing_ts_utc", pricing)
@@ -682,7 +696,7 @@ def monte_carlo_simulate(
             f"n_paths * n_steps = {n_paths * n_steps} exceeds the {MAX_PATH_STEPS} limit",
             code="RESOURCE_LIMIT_EXCEEDED",
         )
-    as_of = _aware("as_of_utc", as_of_utc)
+    as_of, _ = _point_in_time("as_of_utc", as_of_utc)
     rate: RateProvenance | None = None
     if measure == ProbabilityMeasure.Q:
         if rate_policy is None:

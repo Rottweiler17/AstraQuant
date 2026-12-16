@@ -1,6 +1,6 @@
 # TASKS.md — AstraQuant Implementation Roadmap & Sprint Tracker
 
-**Current Phase:** Sprint 3B — Slices 3B.1–3B.4 **APPROVED and CLOSED** (3B.4 after correction R12); Slice 3B.5 (read-only `/api/v1/quant` API + `/quant` terminal view) **implemented; awaiting independent architect review**  
+**Current Phase:** Sprint 3B — Slices 3B.1–3B.4 **APPROVED and CLOSED** (3B.4 after correction R12); Slice 3B.5 (read-only `/api/v1/quant` API + `/quant` terminal view) **implemented, with independent-review corrections R13–R14 (accepted as implemented, pending final review) and R15 applied; awaiting independent architect review**  
 **Gate Status:** **STOPPED AFTER SLICE 3B.5** *(Sprint 4 is NOT authorized. No real RBI/FBIL rate ingestion. No live broker integration or execution. No ML/agentic research.)*  
 **Authoritative Architecture:** [docs/MASTER_ARCHITECTURE.md](docs/MASTER_ARCHITECTURE.md)
 
@@ -86,7 +86,7 @@
 - Slices 3B.1 & 3B.2: **APPROVED and CLOSED** by the independent architect (2026-12-15, `AstraQuant_Sprint3B_Slice1-2_R6.zip`; decision points (a) and (b) accepted). Approved baseline — not to be refactored.
 - Slice 3B.3: implemented with corrections R8–R11; **APPROVED and CLOSED** (2026-12-15, `AstraQuant_Sprint3B_Slice3_R11.zip`). The R11 implementation is the approved baseline — not to be refactored.
 - Slice 3B.4: **authorized and implemented** (2026-12-15); independent review found R12 (applied 2026-12-16); **APPROVED and CLOSED** (frozen by the 3B.5 authorization).
-- Slice 3B.5: **authorized and implemented** (2026-12-16); **awaiting independent architect review**.
+- Slice 3B.5: **authorized and implemented** (2026-12-16); independent review found R13–R14 (applied 2026-12-16; accepted as implemented pending final review), then R15 (applied 2026-12-16); **awaiting independent architect review**.
 
 **Planning deliverables:**
 - [x] Primary-source reference-rate research & discounting methodology (`docs/SPRINT3B_REFERENCE_RATE_RESEARCH.md`, `ADR-006`, `docs/REFERENCE_REGISTER.md` `REF-RATE-001`..`003`) covering RBI 91-Day T-Bill & FBIL Overnight MIBOR (incl. Press Release `7/2025-26` effective `2025-08-04` and FBIL Benchmarks License Agreement gate)
@@ -149,7 +149,16 @@
   - Tests: `tests/test_sprint3b5_quant_api.py` (66), `frontend/src/__tests__/quant.test.tsx` (12).
   - Deferred: `chain-analytics`, `iv-surface` (need a forward-reference engine), intraday realized volatility.
   - Docs: API contracts §4, frontend architecture §3, math spec §9, test strategy §7, architect review §12, traceability, handoff report.
-- [ ] **GATE:** Independent architect review of Slice 3B.5. Sprint 4 not authorized.
+- [x] Independent review of `AstraQuant_Sprint3B_Slice5.zip` → corrections R13–R14 (2026-12-16).
+- [x] **R13 — future-dated valuation timestamps:** shared `_point_in_time()` guard (aware → UTC, not after server UTC time, equality allowed, injectable clock `_utc_now`) on `rates/resolve` and both option routes (`pricing_ts_utc`), `monte-carlo/simulate` (`as_of_utc`) and the existing bar loader (`as_of_utc`). Future → 422 `FUTURE_DATED_INPUT`; naive → 422 `INVALID_INPUT`.
+- [x] **R14 — query-string size limit:** `QuantQueryLimitMiddleware` (pure ASGI, inside CORS) rejects `/api/v1/quant` requests whose raw query string exceeds `MAX_QUANT_QUERY_BYTES = 8192` with 422 `QUERY_TOO_LARGE` before routing, parsing or computation. Other routes unchanged.
+  - `tests/test_sprint3b5_r13_r14.py` (28 tests); existing tests unchanged; full suite `657 passed`.
+  - Docs: API contracts §4.2/§4.4, architect review §13, handoff report.
+- [x] Architect response: R13–R14 accepted as implemented, pending final review; correction R15 requested (2026-12-16).
+- [x] **R15 — server-side cache prevention:** `QuantNoStoreMiddleware` (pure ASGI, outermost user middleware) sets `Cache-Control: no-store, private` and `Pragma: no-cache` on every `/api/v1/quant` HTTP response (200 incl. engine statuses, 422 validation / `QuantRequestError` / `CapabilityError` / R13 / R14, 404, CORS preflight). The generic `/quant` 500 handler sets the same headers itself, because Starlette sends that response outside all user middleware. Non-quant routes unchanged.
+  - `tests/test_sprint3b5_r15_cache_headers.py` (14 tests); existing tests unchanged; full suite `671 passed`.
+  - Docs: API contracts §4.2, architect review §14, test strategy §7.4, handoff report.
+- [ ] **GATE:** Independent architect review of Slice 3B.5 (after R13–R15). Sprint 4 not authorized.
 - [x] Live PostgreSQL/TimescaleDB: `uv run alembic current` -> `20261215_0012 (head)` on the local Docker database (`astraquant_timescaledb`, healthy), verified 2026-12-15 via `scripts/verify_and_package.cmd`.
 - [x] Repeatable verification + packaging: `scripts/verify_and_package.cmd` runs docker, uv sync, alembic upgrade/current, pytest, ruff, mypy, frontend typecheck/lint/test/build and the `for Zip.md` architect ZIP, logging to `logs/verify_latest.log`.
 

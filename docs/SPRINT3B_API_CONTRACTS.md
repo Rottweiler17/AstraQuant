@@ -106,6 +106,8 @@ Underlying kind for VaR/backtest is derived from the Instrument Master: `FUTURE`
 - **HTTP 422 `{"error","message","status":"INVALID_INPUT","details"}`:** request validation (sanitized to `loc`/`msg`/`type`, no input echo), naive timestamps, `FUTURE_DATED_INPUT` (`as_of_utc` after server time, quote after pricing time), sentinel/blank provenance, unsupported combinations, `RESOURCE_LIMIT_EXCEEDED`, `UNSUPPORTED_UNDERLYING`, `UNSUPPORTED_ASSUMPTION`.
 - **HTTP 422 `CapabilityError` envelope (`"status":"UNAVAILABLE"`):** `INSTRUMENT_NOT_FOUND`, `DATA_SOURCE_NOT_FOUND`, `ENTITLEMENT_NOT_REGISTERED` / display not permitted, `DATA_UNAVAILABLE` (no bars at or before `as_of_utc`), `DATA_QUALITY_REJECTED` (non-finite or non-positive OHLC in the window), `RATE_BENCHMARK_UNAVAILABLE` / `_UNVERIFIED` / `_STALE`, `ENTITLEMENT_REQUIRED`, `RATE_SOURCE_AMBIGUOUS`.
 - **HTTP 500:** a fixed `{"error":"INTERNAL_ERROR"}` body for `/quant` paths; no exception text, DSN or configuration is returned. Non-`/quant` routes keep FastAPI's default behaviour.
+- **Query-string size (R14):** the raw (percent-encoded) query string of any `/api/v1/quant` request is limited to `MAX_QUANT_QUERY_BYTES = 8192` bytes, checked before routing or parsing; larger → 422 `QUERY_TOO_LARGE` (`details.query_bytes`, `details.max_query_bytes`). Repeated `option_leg` values are never truncated: the whole request is rejected.
+- **Cache prevention (R15):** every `/api/v1/quant` HTTP response carries `Cache-Control: no-store, private` and `Pragma: no-cache`, whatever its status: 200 (including engine statuses such as `INVALID_INPUT`), every 422 above (including `FUTURE_DATED_INPUT` and `QUERY_TOO_LARGE`), 404 and the generic 500. Any cache header set further in is replaced, not merged. Non-quant routes are unchanged.
 - **Limits:** lookback 5000 bars; 10 option legs; `n_paths × n_steps` ≤ 10,000,000 and engine `MAX_PATHS`/`MAX_STEPS`; full repricings (scenarios × legs) ≤ 500,000; backtest forecasts ≤ 500 and window ≤ 1000; Hurst bootstrap ≤ 1000.
 
 ### 4.3 Deviations from the §2 proposal (for architect review)
@@ -118,7 +120,7 @@ Underlying kind for VaR/backtest is derived from the Instrument Master: `FUTURE`
 7. **Realized intraday volatility is not exposed** (needs session calendars per request; deferred).
 
 ### 4.4 Point-in-time, provenance and entitlement rules
-- Every timestamp must be timezone-aware; `as_of_utc` may not be after server time.
+- Every timestamp must be timezone-aware and is normalized to UTC. Valuation / as-of timestamps (`pricing_ts_utc` on `rates/resolve` and both option routes; `as_of_utc` on `monte-carlo/simulate` and every bar-backed route) may not be later than server UTC time (equality allowed) → otherwise 422 `FUTURE_DATED_INPUT` (R13). `expiry_ts_utc` is a contract term and may be in the future.
 - Bars are selected with `ts_exchange_utc <= as_of_utc` in SQL and re-checked in Python; a future bar is a hard error.
 - Every data-backed response carries `DataWindowView` (provider, `is_synthetic`, entitlement id and permitted use, first/last bar, quality-flagged bars, `source_reference`).
 - Display requires an `APPROVED` provider entitlement with `permitted_display` (existing `require_source_display_entitlement`); without it the data is not computed on.
