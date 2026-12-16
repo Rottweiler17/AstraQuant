@@ -29,5 +29,5 @@ You are the **Implementation Lead** for AstraQuant.
 - Keep test counts exact; do not skip, relax or delete tests to get green.
 
 ## Git
-- Do not rewrite history, amend, force-push, delete tags, or skip hooks (--no-verify). These are blocked by the guard.
+- Do not rewrite history, amend, force-push, delete tags, or skip hooks (--no-verify). The guard blocks their common spellings (best-effort); the rule applies whatever the spelling.
 - Do not commit secrets or licensed data.
