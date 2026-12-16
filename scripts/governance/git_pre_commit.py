@@ -10,11 +10,14 @@ Checks:
 3. ruff check on staged Python files; ruff format --check on newly added Python files only
    (never on approved files, never the whole repository).
 4. mypy backend when any backend Python file is staged.
+5. npm run typecheck and npm run lint in frontend/ when frontend source files are staged.
+6. check_review_evidence.py on staged acceptance reports (docs/acceptance/*.md).
 """
 
 from __future__ import annotations
 
 import os
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -36,9 +39,9 @@ def _git(*args: str) -> str:
     ).stdout
 
 
-def _run(cmd: list[str]) -> int:
+def _run(cmd: list[str], cwd: Path | None = None) -> int:
     print("  $", " ".join(cmd), flush=True)
-    return subprocess.run(cmd, cwd=g.REPO_ROOT).returncode
+    return subprocess.run(cmd, cwd=cwd or g.REPO_ROOT).returncode
 
 
 def main() -> int:
@@ -96,6 +99,30 @@ def main() -> int:
     backend_py = any(p.startswith("backend/") for p in staged_py)
     if backend_py and _run(["uv", "run", "mypy", "backend"]) != 0:
         failures.append("mypy backend failed")
+
+    frontend_src = [
+        p
+        for p in touched
+        if p.startswith("frontend/") and p.endswith((".ts", ".tsx", ".js", ".jsx", ".mjs", ".json"))
+    ]
+    if frontend_src:
+        npm = shutil.which("npm")
+        if npm is None:
+            failures.append("frontend files staged but npm was not found on PATH")
+        else:
+            for script in ("typecheck", "lint"):
+                if _run([npm, "run", script], cwd=g.REPO_ROOT / "frontend") != 0:
+                    failures.append(f"npm run {script} failed")
+
+    reports = [
+        p
+        for p in touched
+        if p.startswith("docs/acceptance/") and p.endswith(".md") and (g.REPO_ROOT / p).exists()
+    ]
+    if reports:
+        checker = str(g.GOVERNANCE_DIR / "check_review_evidence.py")
+        if _run([sys.executable, checker, *reports]) != 0:
+            failures.append("acceptance report failed check_review_evidence.py")
 
     if failures:
         print("\npre-commit REFUSED:\n- " + "\n- ".join(failures), file=sys.stderr)

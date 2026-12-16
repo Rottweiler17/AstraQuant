@@ -94,6 +94,7 @@ Source for D1–D5 and D-S1–D-S6: owner message "AstraQuant — Owner Decision
 - **Status:** PROPOSED. Agents may recommend but cannot authorize; this entry becomes binding only when the owner records approval here.
 - **Owner actions to activate:** approve GOV-1; run `git config core.hooksPath .githooks`; trust the folder in Claude Code; optionally tag the approved baseline (see `AGENT_GOVERNANCE.md` §8.1).
 - **Not changed:** approved engines, migrations, providers, ADR files, Sprint 4 status.
+- **Principal Architect review (recommendation only, not an approval):** four read-only rounds, recorded in `docs/governance/reviews/` (initial review, verification rounds 1–4) and summarised in `GOV-1_CORRECTIONS_AND_VERIFICATION.md`. Final recommendation: CONDITIONAL APPROVAL, with conditions: (1) owner confirms remote branch protection and the clean-checkout verify step; (2) owner runs the PA-05 smoke test on the PC; (3) owner accepts or re-verifies PA-23 (fixed after round 4); (4) owner reads the corrected KNOWN_RISKS G-2.
 
 ---
 

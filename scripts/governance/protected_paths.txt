@@ -32,12 +32,30 @@ tests/test_sprint3b4_monte_carlo_risk.py
 # Accepted ADRs (new ADR files are allowed; existing ones are not edited)
 docs/ADR/00[1-7]-*.md
 
-# Owner-approved documents
+# Owner-approved and owner-controlled documents (PA-03): agents draft changes as text in their
+# reports; the owner applies them or unlocks the path for an authorized round.
 docs/PRODUCT_VISION.md
-docs/governance/AGENT_GOVERNANCE.md
+docs/governance/
+docs/DECISION_REGISTER.md
+docs/MASTER_ARCHITECTURE.md
+docs/IMPLEMENTATION_ROADMAP.md
+docs/ORDERFLOW_SPECIFICATION.md
+docs/SPRINT3B_MATHEMATICAL_SPECIFICATION.md
+docs/SPRINT3B_API_CONTRACTS.md
+
+# Invariant tests and verification scripts the gates depend on (PA-03), including the pytest
+# collection layer that controls them (PA-11)
+*conftest.py
+tests/test_virtual_only_isolation.py
+tests/test_governance_guards.py
+scripts/verify_and_package.cmd
+scripts/package_only.cmd
+scripts/make_architect_zip.ps1
 
 # Dependency and infrastructure manifests: new dependencies or infrastructure need owner approval
 pyproject.toml
+# PA-19: a nested pyproject.toml can change pytest collection or ruff configuration
+*pyproject.toml
 uv.lock
 frontend/package.json
 frontend/package-lock.json
@@ -50,6 +68,20 @@ docker-compose.yml
 scripts/governance/
 CLAUDE.md
 AGENTS.md
+
+# Tool configuration that could weaken the gates (PA-14), at any depth
+*pytest.ini
+*tox.ini
+*setup.cfg
+*mypy.ini
+*ruff.toml
+frontend/eslint.config.*
+frontend/tsconfig*.json
+frontend/vitest.config.*
+frontend/vitest.setup.*
+
+# Git internals: hooks path, aliases and include.path live here (PA-10)
+.git/
 
 # Secrets
 .env

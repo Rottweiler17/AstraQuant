@@ -6,7 +6,7 @@ Run the following PowerShell script from the repository root (`D:\Trading\AstraQ
 $ErrorActionPreference = "Stop"
 
 $sourceRoot = (Resolve-Path "D:\Trading\AstraQuant").Path
-$destZip    = "D:\Trading\AstraQuant_Governance_Setup.zip"
+$destZip    = "D:\Trading\AstraQuant_Audit_Governance_Review_Sprint4_Prep.zip"
 $destZipFull = [System.IO.Path]::GetFullPath($destZip)
 
 # Directories excluded at ANY depth (never descended into)
@@ -255,7 +255,21 @@ try {
         "docs/governance/REVIEW_CHECKLIST.md",
         "docs/governance/SPRINT_ACCEPTANCE_TEMPLATE.md",
         "docs/governance/DECISION_REGISTER.md",
-        "docs/governance/KNOWN_RISKS.md"
+        "docs/governance/KNOWN_RISKS.md",
+        "docs/REPOSITORY_AUDIT_AND_RECONCILIATION_2026-12-16.md",
+        "docs/SPRINT4_ARCHITECTURE.md",
+        "docs/SPRINT4_DATA_REQUIREMENTS.md",
+        "docs/SPRINT4_ORDERFLOW_MATHEMATICAL_SPECIFICATION.md",
+        "docs/SPRINT4_TEST_STRATEGY.md",
+        "docs/SPRINT4_PROVIDER_EVALUATION.md",
+        "docs/SPRINT4_ACCEPTANCE_CRITERIA.md",
+        "docs/ADR/008-aggressor-classification-from-order-match.md",
+        "docs/governance/reviews/GOV-1_PRINCIPAL_ARCHITECT_REVIEW.md",
+        "docs/governance/reviews/GOV-1_PA_VERIFICATION_ROUND1.md",
+        "docs/governance/reviews/GOV-1_PA_VERIFICATION_ROUND2.md",
+        "docs/governance/reviews/GOV-1_PA_VERIFICATION_ROUND3.md",
+        "docs/governance/reviews/GOV-1_PA_VERIFICATION_ROUND4.md",
+        "docs/governance/reviews/GOV-1_CORRECTIONS_AND_VERIFICATION.md"
     )
     foreach ($req in $required) {
         if ($entries -notcontains $req) {

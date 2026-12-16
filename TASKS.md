@@ -1,7 +1,7 @@
 # TASKS.md — AstraQuant Implementation Roadmap & Sprint Tracker
 
 **Current Phase:** Sprint 3B — Slices 3B.1–3B.4 **APPROVED and CLOSED** (3B.4 after correction R12); Slice 3B.5 (read-only `/api/v1/quant` API + `/quant` terminal view) **APPROVED and CLOSED** by the project owner (decision D1, 2026-12-16), including corrections R13, R14 and R15. Owner decisions D1–D5 and D-S1–D-S6 recorded in [docs/governance/DECISION_REGISTER.md](docs/governance/DECISION_REGISTER.md) (moved from `docs/DECISION_REGISTER.md`)  
-**Gate Status:** **STOPPED — MULTI-AGENT GOVERNANCE SETUP DELIVERED, AWAITING OWNER APPROVAL (GOV-1)** *(Sprint 4 implementation is NOT authorized; its slicing 4.1–4.5 is accepted (D-S6) but not started. No real RBI/FBIL rate ingestion. No live broker integration or execution. No ML/agentic research.)*  
+**Gate Status:** **STOPPED — AUDIT, GOVERNANCE REVIEW AND SPRINT 4 PREPARATION DELIVERED; AWAITING OWNER DECISIONS (GOV-1, OD-1–OD-13)** *(Sprint 4 implementation is NOT authorized; its slicing 4.1–4.5 is accepted (D-S6) but not started. No real RBI/FBIL rate ingestion. No live broker integration or execution. No ML/agentic research.)*  
 **Authoritative Architecture:** [docs/MASTER_ARCHITECTURE.md](docs/MASTER_ARCHITECTURE.md)
 
 ---
@@ -174,8 +174,16 @@
 - [x] Seven Claude Code agents in `.claude/agents/` (principal-architect, implementation-lead, quant-reviewer, market-data-reviewer, security-reviewer, qa-reviewer, frontend-reviewer); reviewers limited to `Read, Grep, Glob, Bash`.
 - [x] Governance documents in `docs/governance/` (`AGENT_GOVERNANCE.md`, `REVIEW_CHECKLIST.md`, `SPRINT_ACCEPTANCE_TEMPLATE.md`, `DECISION_REGISTER.md` (moved), `KNOWN_RISKS.md`) and root `CLAUDE.md`.
 - [x] Deterministic guards: Claude Code PreToolUse hook (`.claude/settings.json` → `scripts/governance/claude_pre_tool_guard.py`), git hooks in `.githooks/` (pre-commit, commit-msg, pre-push), protected paths in `scripts/governance/protected_paths.txt`, acceptance-report checker `scripts/governance/check_review_evidence.py`, tests `tests/test_governance_guards.py`.
+- [x] Principal Architect independent review, four read-only rounds (PA-01–PA-23) → `docs/governance/reviews/`; recommendation CONDITIONAL APPROVAL; summary `GOV-1_CORRECTIONS_AND_VERIFICATION.md` (2026-12-16).
 - [ ] **GATE:** Owner approves GOV-1, activates the git hooks (`git config core.hooksPath .githooks`) and trusts the folder in Claude Code.
 - [ ] **GATE:** Owner formally authorizes Sprint 4 (governance step 1 onwards).
+
+## Audit and Sprint 4 Preparation *(Delivered 2026-12-16 — documentation only; awaiting owner decisions)*
+
+- [x] Repository audit and reconciliation → `docs/REPOSITORY_AUDIT_AND_RECONCILIATION_2026-12-16.md` (owner decisions OD-1–OD-13).
+- [x] Sprint 4 architecture, data requirements, order-flow mathematical specification (draft for independent review, D-S3), test strategy, provider evaluation (NSE FAO, evaluation only), acceptance criteria → `docs/SPRINT4_*.md`; proposed ADR-008 (order-match aggressor, D-S2).
+- [ ] **GATE:** Independent review of `SPRINT4_ORDERFLOW_MATHEMATICAL_SPECIFICATION.md` (D-S3).
+- [ ] **GATE:** Owner decisions OD-1–OD-13; Sprint 4 implementation not authorized.
 
 ---
 

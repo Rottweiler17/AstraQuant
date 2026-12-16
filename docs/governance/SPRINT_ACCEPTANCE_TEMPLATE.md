@@ -72,5 +72,6 @@ Checks not run, with reason: <none / list>
 
 ## 9. Owner Decision
 - Decision: PENDING
+- Register ID: <decision register ID; required once the decision is not PENDING; the owner records it in docs/governance/DECISION_REGISTER.md>
 - Date: <date>
 - Rationale: <required if the owner approves against a REJECT recommendation>

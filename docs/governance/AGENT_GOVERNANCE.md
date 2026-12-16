@@ -41,7 +41,7 @@ AI agents may **recommend** decisions but cannot **authorize** them. No agent ma
 | Frontend Reviewer | `.claude/agents/frontend-reviewer.md` | UI honesty (`UNAVAILABLE`/`DEGRADED` shown, never hidden), typing, accessibility, API contract use. | **No** | Read, Grep, Glob, Bash (read-only + frontend checks) |
 | External independent architect | (ChatGPT, outside this repo) | Independent review of handoff packages. | No | — |
 
-Reviewer read-only access is enforced in two layers: the agent's `tools` list excludes Edit/Write/NotebookEdit, and the PreToolUse hook (`scripts/governance/claude_pre_tool_guard.py`) refuses any write tool and any Bash command outside the read-only allowlist when the calling agent is a reviewer.
+Reviewer read-only access has two layers. (1) The agent's `tools` list excludes Edit/Write/NotebookEdit; this is enforced by Claude Code. (2) The PreToolUse hook (`scripts/governance/claude_pre_tool_guard.py`) refuses any write tool and checks every reviewer Bash command, token by token, against a narrow read-only allowlist (no redirection, substitution, variables, background `&`, environment assignments or tool options that write files). Layer 2 is a best-effort guard rail, not a sandbox (KNOWN_RISKS G-2); it was hardened after Principal Architect finding PA-01. For full isolation run reviewers on a separate read-only checkout or worktree.
 
 ## 4. Review sequence (11 steps)
 
@@ -53,7 +53,7 @@ No sprint advances automatically. Each arrow is a gate; a gate is passed only wi
 | 2 | Implementation Lead prepares a scoped plan | Implementation Lead | Plan: files, tests, out-of-scope list, protected paths touched (if any) |
 | 3 | **Owner authorizes** the plan and scope | Owner | Decision register entry; protected-path unlocks if needed |
 | 4 | Implementation Lead coordinates implementation | Implementation Lead | Commits on a feature branch or worktree |
-| 5 | Specialists review independently | Quant, Market-Data, Security, QA, Frontend reviewers as relevant | Findings in the §7 format |
+| 5 | Specialists review independently | Quant, Market-Data, Security, QA, Frontend reviewers as relevant | Findings in the §6.1 format |
 | 6 | Automated checks run | QA Reviewer and/or `scripts\verify_and_package.cmd` | Exact commands, exit codes, counts, who ran them |
 | 7 | Principal Architect final independent review | Principal Architect | Verified vs. reported evidence; findings |
 | 8 | Implementation Lead resolves findings | Implementation Lead | Fix commits linked to finding IDs |
@@ -125,23 +125,27 @@ At setup time (2026-12-16): `HEAD` = branch `by-agents` at `a6a3bbeadbbb0c71927d
 | Gate | Where | What it does |
 | :--- | :--- | :--- |
 | Protected-file detection | Claude Code PreToolUse hook + git `pre-commit` | Refuses edits/commits to protected paths unless the owner unlocks them |
-| Reviewer read-only | Claude Code PreToolUse hook | Refuses writes and non-allowlisted Bash for reviewer agents |
-| Dangerous commands | Claude Code PreToolUse hook | Refuses force push, history rewrite, `rm -rf`, `git clean -f`, hook bypass, Alembic downgrade/stamp, whole-repo `ruff format` |
+| Reviewer read-only | Claude Code PreToolUse hook | Refuses writes and non-allowlisted Bash for reviewer agents (token-based, best-effort) |
+| Dangerous commands | Claude Code PreToolUse hook | Refuses, in their common spellings (git global options, short/long/split flags, quoting): force push and remote deletion, `reset --hard`, history rewrite, `commit --amend`, hook bypass (`--no-verify`, `commit -n`, `git -c`, `GIT_CONFIG_*`, `core.hooksPath`), tag/branch force operations, `git clean -f`, `rm` recursive+force, Alembic downgrade/stamp, the owner override variable, and `ruff format` / `ruff check --fix` on the whole repository or on any path that is or contains a protected path. Best-effort (KNOWN_RISKS G-2) |
 | Secrets | git `pre-commit` | Refuses staged `.env` files and added lines matching common secret patterns |
 | Lint | git `pre-commit` | `ruff check` on staged Python files |
 | Formatting | git `pre-commit` | `ruff format --check` on newly added Python files only |
-| Type checks | git `pre-commit` | `mypy backend` when backend Python files are staged |
-| Commit validation | git `commit-msg` | Conventional-commit subject ≤ 100 chars; refuses approval claims not attributed to the owner |
-| Targeted tests | git `pre-push` | Approved-engine SHA pins, virtual-only isolation tests, governance guard tests |
-| Review evidence | `check_review_evidence.py` | Structure check of acceptance reports |
+| Type checks | git `pre-commit` | `mypy backend` when backend Python files are staged; `npm run typecheck` and `npm run lint` in `frontend/` when frontend source files are staged |
+| Commit validation | git `commit-msg` | Conventional-commit subject ≤ 100 chars; refuses approval wording anywhere in the message unless it is a trailer line that is exactly `Owner-Approved: <ID>`, where `<ID>` is a **Decided** entry of the decision register |
+| Targeted tests | git `pre-push` | Re-checks every pushed commit for protected-path changes and commit-message problems (catches commits made without the commit hooks), then runs the approved-engine SHA pins, virtual-only isolation tests and governance guard tests |
+| Review evidence | `check_review_evidence.py`, run by git `pre-commit` on staged `docs/acceptance/*.md` | Structure and consistency check of acceptance reports; an owner decision other than PENDING must cite a Register ID that is a **Decided** entry of the (owner-controlled) decision register |
 | Full verification | `scripts\verify_and_package.cmd` | All backend and frontend checks, then packaging |
 
 None of the hooks deletes files or runs commands taken from their input. They only read, run the fixed check commands above, and exit non-zero to block. Activation of the git hooks is an owner action: `git config core.hooksPath .githooks`.
 
+**Authoritative controls.** All of the above run on the owner's machine, where an agent with a shell could in principle evade or disable them (KNOWN_RISKS G-2). The controls that agents cannot reach are: remote branch protection on the Git host (no force push or deletion of the shared branches, owner review before merge), the owner running `scripts\verify_and_package.cmd` on a clean checkout before every acceptance decision, and the owner's review of each commit. Acceptance decisions rely on those, not on the local guards alone.
+
 ### 8.4 Owner unlock procedure
 1. Owner authorizes the change (decision register entry).
 2. Owner either comments out the pattern in `scripts/governance/protected_paths.txt` for the duration of the work, or commits the change in their own shell with `ASTRAQUANT_OWNER_OVERRIDE=1`.
-3. Owner restores the pattern afterwards. Agents never edit the protected-paths file and are blocked from setting the override variable.
+3. Owner restores the pattern afterwards. Agents never edit the protected-paths file or set the override variable; the Claude Code hook refuses the known spellings of the variable (best-effort, KNOWN_RISKS G-2).
+4. `docs/governance/` (including the decision register) is protected. Agents draft decision-register entries as text in their report; the owner records them, or unlocks the register for a round in which the owner has asked an agent to record decisions already taken.
+5. The Claude Code hook sees only actions taken through Claude Code on the owner's machine. Edits made any other way (an editor, a script, or a remote assistant writing files directly) are checked only by the git `pre-commit` hook when they are committed (KNOWN_RISKS G-10).
 
 ## 9. Release criteria
 

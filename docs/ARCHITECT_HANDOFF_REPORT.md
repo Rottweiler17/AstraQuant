@@ -6,7 +6,45 @@ This document maintains a structured, copy-paste-ready engineering status report
 
 ---
 
-## Latest Report — Multi-Agent Engineering Governance Setup (GOV-1; No Product Code)
+## Latest Report — Repository Audit, Governance Review and Sprint 4 Preparation (Documentation and Governance Only)
+
+```markdown
+# AstraQuant — Audit, Governance Review and Sprint 4 Preparation Report
+Date: 2026-12-16 | Phase: Sprint 3B closed; Sprint 4 not authorized | Status: STOPPED — WAITING FOR OWNER DECISIONS (GOV-1, OD-1–OD-13)
+No product code, schema, migration, route, dependency, provider, approved document or approved quantitative engine was changed. Sprint 4 implementation has not begun. No broker execution was implemented. The product vision keeps broker-connected trading as a future, separately authorized capability.
+
+## 0. Input and baseline
+Owner message 2026-12-16 17:09 UTC: audit and reconcile; establish governance; Principal Architect independent review; prepare Sprint 4 architecture, data requirements, mathematical specification, test strategy, provider evaluation and acceptance criteria; report assumptions, conflicts, missing requirements and decisions.
+Baseline: by-agents 7eac5ec (governance framework committed by the owner). .claude/ not installed on the PC; core.hooksPath not set.
+
+## 1. Repository audit
+docs/REPOSITORY_AUDIT_AND_RECONCILIATION_2026-12-16.md: checks run, status-line inventory (C6, not edited), conflicts C1–C6 re-checked plus new C-NEW-1 (NSE policy §7.4 "virtual trading or simulation"), C-NEW-2 (ORDERFLOW_SPECIFICATION §3.1 OBSERVED vs D-S2), C-NEW-3 (no sequence numbers in NSE files), C-NEW-4/5; gaps; assumptions A-1–A-6; owner decisions OD-1–OD-13.
+
+## 2. Governance: Principal Architect independent review
+Four read-only rounds (docs/governance/reviews/): initial review PA-01–PA-08; round 1 PA-09–PA-12; round 2 PA-13–PA-18; round 3 PA-19–PA-22; round 4 verified PA-19–PA-22 and raised PA-23 (MINOR).
+Corrections this round: nested pyproject.toml protected (PA-19); pre-push uses git ls-remote for new branches and GIT_NO_REPLACE_OBJECTS=1 (PA-20); function bodies, coproc and env -iS scanned (PA-21); KNOWN_RISKS G-2 reworded, write channels named, G-11/G-12 reordered (PA-22); value-taking wrapper options and `time -p` unwrapped (PA-23, fixed after round 4 and NOT re-verified by the Principal Architect).
+Recommendation: CONDITIONAL APPROVAL (conditions in GOV-1_CORRECTIONS_AND_VERIFICATION.md). GOV-1 register entry updated with the review status; still PROPOSED.
+Agent files: wording updated (reviewer restrictions described as best-effort, not a sandbox; reviewers use `uv run --frozen`; frontend reviewer npm commands exact). Remote tools still cannot write .claude/, so the updated files replace the copies in the install bundle D:\Trading\AstraQuant_claude_install\agents\ (run INSTALL.cmd once; it overwrites agent files and leaves an existing settings.json alone).
+
+## 3. Sprint 4 preparation (all PROPOSED / DRAFT)
+docs/SPRINT4_ARCHITECTURE.md, SPRINT4_DATA_REQUIREMENTS.md, SPRINT4_ORDERFLOW_MATHEMATICAL_SPECIFICATION.md (draft for independent review, D-S3; clarifications P1–P8 listed, baseline not edited), SPRINT4_TEST_STRATEGY.md, SPRINT4_PROVIDER_EVALUATION.md (NSE FAO v1.19 layout; pricing INR 12,50,000/year single site; licence questions UNVERIFIED), SPRINT4_ACCEPTANCE_CRITERIA.md; docs/ADR/008-aggressor-classification-from-order-match.md (Proposed).
+
+## 4. Tests and checks performed (build container, Linux)
+- tests/test_governance_guards.py: 307 passed.
+- Full backend suite: 978 passed (671 existing + 307 governance), 1 warning (existing starlette TestClient deprecation).
+- uv run ruff check . : All checks passed. ruff format --check on governance files only: clean. uv run mypy backend: no issues in 70 files; mypy scripts/governance: no issues in 6 files.
+- NOT run: scripts\verify_and_package.cmd on the PC (the .claude install is still pending, so the governance agent/settings tests would fail there); frontend checks (no frontend change); live Claude Code hook.
+
+## 5. Owner decisions requested
+OD-1 approve GOV-1 under the PA conditions; OD-2 confirm remote branch protection; OD-3 keep C1 wording until a future execution ADR; OD-4 run INSTALL.cmd, activate hooks, PA-05 smoke test; OD-5 tag the approved baseline; OD-6 correct stale status lines; OD-7 approve the Sprint 4 documents after independent math-spec review; OD-8 domain changes DC-1–DC-4; OD-9 ADR-008; OD-10 send NSE licence questions and request a sample; OD-11 middleware approach for new API prefixes; OD-12 accept PA-23 or order a fifth round; OD-13 authorize slice 4.1 only after OD-1, OD-7, OD-8.
+
+## 6. Requested Next Step
+STOP. Waiting for the owner's decisions. Sprint 4 implementation has not started.
+```
+
+---
+
+## Archive — Multi-Agent Engineering Governance Setup (GOV-1; No Product Code; superseded by the audit and Sprint 4 preparation report above)
 
 ```markdown
 # AstraQuant — Multi-Agent Engineering Governance Setup Report

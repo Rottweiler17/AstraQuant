@@ -4,13 +4,16 @@ Wired in .claude/settings.json for Edit, Write, MultiEdit, NotebookEdit and Bash
 Reads the hook JSON from stdin. Exit 0 = no objection (normal permission flow continues);
 exit 2 = block, with the reason on stderr (shown to the agent).
 
-Rules (docs/governance/AGENT_GOVERNANCE.md §6):
+Rules (docs/governance/AGENT_GOVERNANCE.md §8.3):
 1. Read-only reviewer agents may not edit or write any file, and may run only allowlisted
    read-only Bash commands.
 2. No agent may edit or write a protected path (scripts/governance/protected_paths.txt).
 3. No agent may run history-rewriting, hook-skipping or destructive commands.
-4. Bash commands that look like writes and name a protected path are blocked (heuristic; the git
-   pre-commit hook is the second line of defence).
+4. Bash commands that look like writes and name a protected path are blocked.
+Rules 1, 3 and 4 inspect Bash commands token by token. They are best-effort guard rails, not a
+sandbox. The authoritative controls are outside agent reach: remote branch protection, the owner
+running scripts\verify_and_package.cmd on a clean checkout, and the owner's review of each commit
+(docs/governance/KNOWN_RISKS.md G-2).
 
 This script never modifies anything.
 """
@@ -57,7 +60,7 @@ def decide(event: dict[str, object]) -> tuple[int, str]:
 
     if tool == "Bash":
         command = str(tool_input.get("command", ""))
-        label = g.forbidden_for_all(command)
+        label = g.forbidden_for_all(command, patterns)
         if label:
             return 2, f"blocked command ({label}). Ask the human owner instead."
         if agent in g.READ_ONLY_AGENTS:

@@ -15,7 +15,9 @@ def main(argv: list[str]) -> int:
         print("commit-msg: missing message file argument", file=sys.stderr)
         return 1
     message = Path(argv[1]).read_text(encoding="utf-8", errors="replace")
-    problems = g.commit_message_problems(message)
+    register = g.REPO_ROOT / "docs" / "governance" / "DECISION_REGISTER.md"
+    register_text = register.read_text(encoding="utf-8") if register.exists() else ""
+    problems = g.commit_message_problems(message, register_text)
     if problems:
         print("commit-msg REFUSED:\n- " + "\n- ".join(problems), file=sys.stderr)
         return 1
