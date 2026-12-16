@@ -1,6 +1,6 @@
 # AstraQuant — Sprint 3B Verification & Test Strategy (`PROPOSED`)
 
-**Document Status:** Sprint 3B Planning Deliverable. Rows for rates, pricing, Greeks and IV are implemented and approved (Slices 3B.1/3B.2, closed 2026-12-15). Rows for volatility and statistics are implemented in Slice 3B.3 (see §3), with independent-review corrections R8–R10 and R11 covered in §4, and are awaiting independent review after corrections. Monte Carlo and VaR/ES rows are not yet authorized.  
+**Document Status:** Sprint 3B Planning Deliverable. Rows for rates, pricing, Greeks and IV are implemented and approved (Slices 3B.1/3B.2, closed 2026-12-15). Rows for volatility and statistics are implemented in Slice 3B.3 (see §3) with corrections R8–R11 (§4), approved and closed 2026-12-15. Monte Carlo and VaR/ES rows are implemented in Slice 3B.4 (see §5), awaiting independent review.  
 **Rule:** Every mathematical and statistical function must be verified deterministically in `tests/` with explicit reference checks, edge cases, finite-difference checks, and fail-closed tests before any Sprint 3B implementation is signed off.
 
 ---
@@ -90,4 +90,34 @@ The original 34 tests in `tests/test_sprint3b3_volatility_statistics.py` are unc
 | R11.7 | Stale-but-historical → `DEGRADED STALE_DATA`; future-dated with a staleness limit → `INVALID_INPUT` (no warnings); fresh → `VALID` | exact status |
 | R11.8 | Naive `as_of_utc` inside the series range | `INVALID_INPUT` naming `as_of_utc` (not a future-date reason) |
 | R11.9 | `as_of_utc = None`, including a series shifted 10 years into the future; rolling windows | `VALID`, unchanged sigma and hash |
+
+## 5. Slice 3B.4 Monte Carlo, VaR/ES & Backtesting (`tests/test_sprint3b4_monte_carlo_risk.py`, 110 tests incl. parametrized cases)
+
+All earlier tests are unchanged. Full suite: 535 tests (425 + 110). Synthetic data only (labelled `TEST_ONLY_*`); seeds fixed.
+
+| Area | Verification | Criterion |
+| :--- | :--- | :--- |
+| Reproducibility | Same seed twice; different seed | bit-identical terminal levels and `inputs_sha256`; different seed → different paths and hash |
+| Seed policy | `seed ∈ {None, −1, 1.5, True, "42"}` | `INVALID_INPUT`, no paths |
+| Provenance | simulation provenance | `S3B_RISK_V1`, `numpy.random.Generator(PCG64)`, seed, {python, numpy, scipy} versions, measure/drift/timestamps in parameters, drift and vol sources, 64-hex hash, `n_used` |
+| Not a forecast | P and Q summaries; attempt `is_forecast=True` | `is_simulation=True`, `is_forecast=False`, `SIMULATED_SCENARIO_NOT_FORECAST`; `ValidationError` |
+| GBM math | 100 000 paths, 10 steps, μ = 0.08, σ = 0.15, T = 0.5 | analytic `E[S_T]`, |z| < 4, CI contains mean, log-return mean within 4 SE and std within 1 % |
+| GBM limits | σ = 0 → deterministic `S_0 e^{μT}`, zero drawdown; stored paths shape, `paths[:,0] = S_0`, last column = terminal, drawdown quantile = recomputed | exact / `allclose` |
+| Q valuation | Futures CE/PE vs `black76_price`; spot CE/PE (q = 1.2 %, antithetic) vs `bsm_price` | within 3.5 SE; `discount_factor = e^{−rT}` |
+| Antithetic | 40 000 paths plain vs antithetic; odd `n_paths` | smaller SE; `INVALID_INPUT` |
+| P/Q separation | P with rate or carry; P without drift / NaN drift / no or sentinel drift source; Q with drift or drift source; Q without rate; Q TRADING_252; FUTURES carry; horizon ≠ rate days; SPOT without carry; P valuation | `UNSUPPORTED_ASSUMPTION` / `INVALID_INPUT` with named reason |
+| Point-in-time | s0 / sigma observed after `as_of`; rate published after `as_of`; sentinel source; naive `as_of`; input at exactly `as_of` | `INVALID_INPUT` `FUTURE_DATED_INPUT`; equality `VALID` |
+| Closed forms | Normal μ = 0, σ = 0.015 | VaR/ES 95 % 0.02467280 / 0.03094069, 99 % 0.03489522 / 0.03997821 (abs 5e-8) |
+| Student-t ES | ν ∈ {2.5, 4, 10}, α ∈ {0.95, 0.99} vs numerical integral of the quantile function; ν = 2 | rel 1e-6; `ValueError` |
+| Empirical | losses 1..1000, α = 0.99 | VaR 990.01, ES = mean(991..1000), CI brackets VaR |
+| Historical | linear book vs manual quantile; option book (short CE, long PE, futures) vs manual per-scenario `model_price` revaluation; overlapping 5-day compounded returns; differs from delta-only | rel 1e-12 / 1e-10 |
+| Historical fail-closed | √h; future-dated return (listed); return at `as_of` allowed; gap > max_gap; stale; NaN; ≤ −1; unordered; too few | `UNSUPPORTED_ASSUMPTION` / `INVALID_INPUT` / `UNAVAILABLE` / `INSUFFICIENT_SAMPLE`, no VaR/ES |
+| Sample quality | 99 % on 500 days (5 tail points); 150 days with min 100; outlier −25 % | `DEGRADED LOW_TAIL_SAMPLE`; `DEGRADED BELOW_RECOMMENDED_SAMPLE`; outlier counted and kept in PnL |
+| Portfolio checks | option expiring within horizon; BSM on FUTURES; missing rate; rate days mismatch; future-dated IV; duplicate ids; rate for a non-option; empty; unverified rate | named `UNSUPPORTED_ASSUMPTION` / `INVALID_INPUT`; unverified → `DEGRADED` |
+| Confidence | {0.9, 0.975, 1.0, NaN, True} | `INVALID_INPUT` |
+| Parametric | Normal long/short vs closed form; option book; √h with i.i.d. data (exact formula); √h with AR(1) data; √h with Student-t; Student-t on t(4) data (ν in (2, 10), ES > Normal ES, VaR = closed form); Cauchy data | rel 1e-12; `UNSUPPORTED_ASSUMPTION` (`INVALID_DISTRIBUTION` for ν ≤ 2) |
+| Monte Carlo VaR | linear book vs lognormal analytic quantile; option book vs manual full revaluation; Q, antithetic, `as_of` mismatch, failed simulation; 200 paths at 99 % | analytic within order-statistic CI; rel 1e-12; refusals; `DEGRADED MC_CONVERGENCE_NOT_REACHED` |
+| Hashes | same inputs twice; one return changed | identical / different `inputs_sha256` |
+| Backtesting | 250 days, 5 exceptions (one cluster) vs hand-computed Kupiec, Christoffersen and CC; zero exceptions; 50 / 150 obs; look-ahead forecast; realized after `as_of`; unordered | exact LR and p-values, transition counts (240, 4, 4, 1); finite LR; `INSUFFICIENT_SAMPLE` / `DEGRADED`; `INVALID_INPUT` |
+| Purity / preservation | AST imports of the 3 new modules; SHA-256 (LF-normalized) of 10 approved 3B.1–3B.3 modules | no FastAPI/SQLAlchemy/HTTP/broker imports; hashes unchanged |
 

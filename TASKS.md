@@ -1,7 +1,7 @@
 # TASKS.md — AstraQuant Implementation Roadmap & Sprint Tracker
 
-**Current Phase:** Sprint 3B — Slices 3B.1 & 3B.2 **APPROVED and CLOSED** (2026-12-15); Slice 3B.3 (volatility analytics & statistical/Hurst engine) **implemented; independent-review corrections R8–R10 and R11 applied; awaiting independent architect review**  
-**Gate Status:** **STOPPED AFTER SLICE 3B.3 CORRECTION R11** *(Slices 3B.4 (Monte Carlo, VaR/ES) and 3B.5 (API routes, frontend) are NOT authorized. No real RBI/FBIL rate ingestion. No live execution.)*  
+**Current Phase:** Sprint 3B — Slices 3B.1, 3B.2 & 3B.3 **APPROVED and CLOSED** (2026-12-15); Slice 3B.4 (Monte Carlo simulation, VaR/ES, backtesting) **implemented; awaiting independent architect review**  
+**Gate Status:** **STOPPED AFTER SLICE 3B.4** *(Slice 3B.5 (API routes, frontend) is NOT authorized. No real RBI/FBIL rate ingestion. No live broker integration or execution. No ML/agentic research.)*  
 **Authoritative Architecture:** [docs/MASTER_ARCHITECTURE.md](docs/MASTER_ARCHITECTURE.md)
 
 ---
@@ -78,14 +78,15 @@
 
 ---
 
-## Sprint 3B: Quantitative Core & Volatility/Greeks Engine *(Slices 3B.1/3B.2 APPROVED & CLOSED — Slice 3B.3 Implemented + R8–R11 Corrections, Awaiting Independent Review)*
+## Sprint 3B: Quantitative Core & Volatility/Greeks Engine *(Slices 3B.1–3B.3 APPROVED & CLOSED — Slice 3B.4 Implemented, Awaiting Independent Review)*
 
 **Status summary:**
 - Planning: completed (math spec, rate research, ADR-006/007, plan, API contracts, test strategy).
 - Slices 3B.1 & 3B.2: implemented; Independent Review Round 1 corrections IR1–IR5 applied (2026-12-15).
 - Slices 3B.1 & 3B.2: **APPROVED and CLOSED** by the independent architect (2026-12-15, `AstraQuant_Sprint3B_Slice1-2_R6.zip`; decision points (a) and (b) accepted). Approved baseline — not to be refactored.
-- Slice 3B.3: **authorized and implemented**; independent review found R8–R10 (applied, confirmed correct) and R11 (applied); **awaiting independent architect review**.
-- Slices 3B.4–3B.5: **not authorized**.
+- Slice 3B.3: implemented with corrections R8–R11; **APPROVED and CLOSED** (2026-12-15, `AstraQuant_Sprint3B_Slice3_R11.zip`). The R11 implementation is the approved baseline — not to be refactored.
+- Slice 3B.4: **authorized and implemented** (2026-12-15); **awaiting independent architect review**.
+- Slice 3B.5: **not authorized**.
 
 **Planning deliverables:**
 - [x] Primary-source reference-rate research & discounting methodology (`docs/SPRINT3B_REFERENCE_RATE_RESEARCH.md`, `ADR-006`, `docs/REFERENCE_REGISTER.md` `REF-RATE-001`..`003`) covering RBI 91-Day T-Bill & FBIL Overnight MIBOR (incl. Press Release `7/2025-26` effective `2025-08-04` and FBIL Benchmarks License Agreement gate)
@@ -127,8 +128,15 @@
 - [x] **R11 — price-series point-in-time integrity** (`volatility.py` only): when `as_of_utc` is supplied, `close_to_close_volatility()` and `parkinson_volatility()` reject any observation with `ts_utc > as_of_utc` as `INVALID_INPUT` naming each offending index and timestamp (never filtered); `ts_utc == as_of_utc` allowed; `as_of_utc=None` unchanged; valid-input outputs and hashes unchanged. All historical price-series calculations now enforce point-in-time cutoffs when `as_of_utc` is provided.
   - 9 new tests in `tests/test_sprint3b3_review_corrections.py` (60 total); full suite `425 passed`.
   - Docs: math spec §5.3, test strategy §4 (R11 rows), architect review §9, handoff report.
-- [ ] **GATE:** Independent architect review of Slice 3B.3 (after R11) & authorization for Slice 3B.4.
-- [ ] Slice 3B.4: `monte_carlo.py` (PCG64 GBM/MJD/block bootstrap), `risk_metrics.py` (Hist/Normal/t/MC VaR-ES + Kupiec/Christoffersen)
+- [x] **GATE:** Independent architect approval of Slice 3B.3 (APPROVED and CLOSED 2026-12-15, after R11) & authorization for Slice 3B.4.
+- [x] **Slice 3B.4 — Monte Carlo, VaR/ES & Backtesting** (no migration, no API routes, no frontend; approved 3B.1–3B.3 modules byte-identical, pinned by test):
+  - `backend/app/domain/risk.py`: `ProbabilityMeasure` (P/Q), `UnderlyingKind`, `RiskStatus` (incl. `UNSUPPORTED_ASSUMPTION`), `RiskMethod`, `HorizonMethod`, `RiskWarning`, `RiskDisclosure`, `RiskProvenance` (`S3B_RISK_V1`, RNG algorithm, seed, software versions, parameters, `inputs_sha256`, sources), `MarketInput`, positions, `SimulationSummary` (`is_forecast: Literal[False]`), `MCValuationResult`, `VaRESResult`, `BacktestResult`.
+  - `services/quant/monte_carlo.py`: seeded PCG64 exact log-Euler GBM; strict P (caller drift + source, no rate) vs Q (`r − q` / 0 from `RateProvenance`, ACT/365F, term-matched days) separation; point-in-time inputs; limits; antithetic variates; mean/SE/CI, analytic-mean z-check, quantiles, max-drawdown, convergence; risk-neutral European valuation (Q only).
+  - `services/quant/risk_metrics.py`: historical (full revaluation, single or overlapping h-period), parametric Normal / Student-t MLE (linear books only; √h only with Ljung-Box i.i.d. evidence), Monte Carlo (P only, full revaluation, convergence) VaR/ES; order-statistic VaR CI and ES SE; Kupiec POF, Christoffersen independence and conditional coverage backtesting with look-ahead rejection.
+  - Decision: MJD and block bootstrap (planning §7) are not in the 3B.4 authorized list and were not implemented.
+  - `tests/test_sprint3b4_monte_carlo_risk.py` (110 tests incl. parametrized cases); full suite `535 passed`.
+  - Docs: math spec §7.1/§8.1, test strategy §5, architect review §10, implementation plan, README, handoff report.
+- [ ] **GATE:** Independent architect review of Slice 3B.4 & authorization for Slice 3B.5.
 - [ ] Slice 3B.5: `/api/v1/quant/*` read-only routes + frontend IV/Greeks/risk provenance panel
 - [x] Live PostgreSQL/TimescaleDB: `uv run alembic current` -> `20261215_0012 (head)` on the local Docker database (`astraquant_timescaledb`, healthy), verified 2026-12-15 via `scripts/verify_and_package.cmd`.
 - [x] Repeatable verification + packaging: `scripts/verify_and_package.cmd` runs docker, uv sync, alembic upgrade/current, pytest, ruff, mypy, frontend typecheck/lint/test/build and the `for Zip.md` architect ZIP, logging to `logs/verify_latest.log`.

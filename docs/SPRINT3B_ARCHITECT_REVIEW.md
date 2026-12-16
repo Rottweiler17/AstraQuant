@@ -1,6 +1,6 @@
 # AstraQuant — Sprint 3B Implementer Planning Review & Independent Review Corrections
 
-> **Status note (updated 2026-12-15):** §1–§4 are the **implementer's own** pre-implementation review of the planning documents. They are **not** an independent approval. Independent Review Round 1 findings and their corrections are recorded in §5 (labelled IR1–IR5). Slices 3B.1/3B.2 remain **awaiting independent architect approval**; Slices 3B.3–3B.5 are **not authorized**. To avoid confusion with the independent findings, the implementer's conditions below are referred to as PR1–PR7 elsewhere (PR*n* = R*n* in the table).
+> **Status note (updated 2026-12-15):** §1–§4 are the **implementer's own** pre-implementation review of the planning documents. They are **not** an independent approval. Independent Review Round 1 findings and their corrections are recorded in §5 (labelled IR1–IR5). Slices 3B.1–3B.3 were subsequently **APPROVED and CLOSED** (§7, and 2026-12-15 after R11); Slice 3B.4 is implemented (§10) and awaiting independent review; Slice 3B.5 is **not authorized**. To avoid confusion with the independent findings, the implementer's conditions below are referred to as PR1–PR7 elsewhere (PR*n* = R*n* in the table).
 
 **Reviewer (§1–§4):** Implementer (Claude), 2026-12-15
 **Scope reviewed:** `SPRINT3B_MATHEMATICAL_SPECIFICATION.md`, `SPRINT3B_IMPLEMENTATION_PLAN.md`, `SPRINT3B_API_CONTRACTS.md`, `SPRINT3B_TEST_STRATEGY.md`, `SPRINT3B_REFERENCE_RATE_RESEARCH.md`, `ADR-006`, `ADR-007`, existing Sprint 1–3A code (`domain/`, `db/models.py`, migrations `0001`–`0011`).
@@ -126,4 +126,38 @@ Decision points for the independent reviewer: (a) `USER_EXPLICIT_CONSTANT` carri
 **Correction:** after the timestamp-form checks, every observation/bar timestamp is compared with `as_of_utc`; any `ts_utc > as_of_utc` → `INVALID_INPUT` with reason `FUTURE_DATED_OBSERVATION: …` listing each offending index and timestamp (first five, exact count). Nothing is filtered. `ts_utc == as_of_utc` is permitted. `as_of_utc = None` is unchanged. Parameters, numerical outputs and `inputs_sha256` for all previously valid inputs are unchanged (regression-pinned). Math spec §5.3 now states that **all historical price-series calculations enforce point-in-time cutoffs when `as_of_utc` is provided**.
 
 **Scope:** `volatility.py` (two functions + one helper), `tests/test_sprint3b3_review_corrections.py` (+9 tests), docs. Approved 3B.1/3B.2, migration 0012, pricing/Greeks/IV, API routes and frontend untouched. The §8 observation is resolved.
+
+---
+
+## 10. Slice 3B.4 — Authorization and Implementer Notes (2026-12-15)
+
+**Input:** formal architect authorization: Slices 3B.1, 3B.2 and 3B.3 APPROVED and CLOSED (R11 = approved baseline); Slice 3B.4 AUTHORIZED for GBM, P/Q simulation, reproducible simulation infrastructure, convergence diagnostics and confidence intervals, historical / parametric / Monte Carlo VaR and ES, backtesting and exception analysis.
+
+**Delivered:** `backend/app/domain/risk.py`, `backend/app/services/quant/monte_carlo.py`, `backend/app/services/quant/risk_metrics.py`, `tests/test_sprint3b4_monte_carlo_risk.py` (110 tests). Math spec §7.1/§8.1, test strategy §5. No migration, no API route, no frontend, no broker/execution code, no ML.
+
+**Mandatory requirements → implementation:**
+
+| Requirement | Where |
+| :--- | :--- |
+| Separate P and Q; risk-neutral drift only for valuation; explicit real-world drift for P | `simulate_gbm` refuses rate/carry under P and drift/drift source under Q; Q valuation refuses P; MC VaR refuses Q (`UNSUPPORTED_ASSUMPTION`) |
+| Record RNG algorithm, seed, software versions, parameters, input hashes | `RiskProvenance` on every result; MC VaR carries the simulation seed and its input hash |
+| Define PnL, horizon, confidence, tail conventions | `domain/risk.py` docstring, `VaRESResult` fields, math spec §8.1 |
+| Fully reprice nonlinear options under MC | `reprice_portfolio` uses the approved `pricing.model_price` per scenario (historical and MC); parametric refuses option books |
+| No blind √h | historical refuses `SQRT_TIME_IID`; parametric allows it only for Normal with Ljung-Box p ≥ 0.05 on returns and squared returns, disclosed |
+| Point-in-time cutoffs and source provenance | all `MarketInput`s, returns, rate publications and backtest realizations must be at or before `as_of_utc` (equality allowed, nothing filtered); sources recorded and sentinel sources refused |
+| Fail closed | `INVALID_INPUT` / `INSUFFICIENT_SAMPLE` / `UNAVAILABLE` / `UNSUPPORTED_ASSUMPTION`; no function raises on invalid public inputs |
+| No path represented as a forecast | `is_forecast: Literal[False]`, `SIMULATED_SCENARIO_NOT_FORECAST` everywhere |
+
+**Implementer decisions for review:**
+
+1. **(a) GBM only.** MJD and stationary block bootstrap appear in planning §7 but not in the authorized list; not implemented.
+2. **(b) Per-option rates.** Each option needs its own `RateProvenance` (`option_rates[position_id]`) whose `contract_days` equals its days to expiry, mirroring the approved `valuation.value_option` rule; the rate and IV are held constant over the horizon (disclosed).
+3. **(c) Options expiring within the horizon** are refused (`OPTION_EXPIRES_WITHIN_HORIZON`) rather than settled at intrinsic, because settlement pricing is not modelled.
+4. **(d) Two horizons.** Monte Carlo dynamics use `horizon_years` with an explicit `time_basis` (e.g. `TRADING_252`); option time decay uses the explicit calendar `horizon_calendar`. The caller states both; nothing is inferred.
+5. **(e) `LOW_TAIL_SAMPLE`.** Fewer than 10 tail observations makes historical/MC results `DEGRADED`; 99 % historical VaR on 250–999 days is therefore `DEGRADED`, by design.
+6. **(f) Futures position value.** `portfolio_value_t0` for an underlying position is the notional `q·S_0` (for futures, the mark-to-market notional, not a cash value).
+7. **(g) Antithetic paths are refused for VaR** (paired, not independent scenarios) but allowed for Q valuation with pair-averaged SE.
+8. **(h) Parametric Student-t** uses MLE (`scipy.stats.t.fit`); method-of-moments was not added.
+
+**Preservation:** a test pins the LF-normalized SHA-256 of `pricing.py`, `greeks.py`, `iv_solver.py`, `valuation.py`, `rates.py`, `volatility.py`, `statistics.py`, `services/quant/__init__.py`, `domain/quant.py`, `domain/analytics.py`. Migration head stays `20261215_0012`.
 

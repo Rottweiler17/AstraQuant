@@ -6,7 +6,61 @@ This document maintains a structured, copy-paste-ready engineering status report
 
 ---
 
-## Latest Report — Sprint 3B: Slice 3B.3 Final Correction R11 (Price-Series Point-in-Time Integrity)
+## Latest Report — Sprint 3B: Slice 3B.4 (Monte Carlo Simulation, VaR / Expected Shortfall, Backtesting)
+
+```markdown
+# AstraQuant — Sprint 3B Slice 3B.4 Implementation Report
+Date: 2026-12-15 | Phase: Sprint 3B, Slice 3B.4 | Status: STOPPED — AWAITING INDEPENDENT ARCHITECT REVIEW
+Slices 3B.1, 3B.2, 3B.3 (R11 baseline): APPROVED and CLOSED — code byte-identical (SHA-256 pinned by test).
+Not implemented (not authorized): Slice 3B.5 (API routes, frontend), broker integration / execution, ML / agentic research. No new migration (head 20261215_0012).
+
+## 0. Input
+Formal authorization of Slice 3B.4: GBM; risk-neutral and real-world simulation; reproducible simulation infrastructure; convergence diagnostics and CIs; historical, parametric and Monte Carlo VaR; historical, parametric and Monte Carlo ES; backtesting and exception analysis — with the mandatory P/Q, provenance, conventions, full-revaluation, no-blind-√h, point-in-time, fail-closed and not-a-forecast requirements.
+
+## 1. Delivered modules
+- backend/app/domain/risk.py — typed contracts: ProbabilityMeasure (P, Q), UnderlyingKind (SPOT, FUTURES), RiskStatus (VALID, DEGRADED, INSUFFICIENT_SAMPLE, INVALID_INPUT, UNAVAILABLE, UNSUPPORTED_ASSUMPTION), RiskMethod, HorizonMethod (SINGLE_PERIOD, OVERLAPPING_H_PERIOD, SQRT_TIME_IID, SIMULATED_HORIZON), RiskWarning, RiskDisclosure, RiskProvenance (S3B_RISK_V1: estimator, parameters, inputs_sha256, rng_algorithm, seed, software_versions, source_references, n_input, n_used), MarketInput (value, observed_ts_utc, source_reference), UnderlyingPosition, OptionPosition, ReturnObservation, BacktestObservation, SimulationSummary (is_simulation: Literal[True], is_forecast: Literal[False]), MCValuationResult, SimulationOutput, PositionPnL, VaRESResult, BacktestResult.
+- backend/app/services/quant/monte_carlo.py — simulate_gbm(): exact log-Euler GBM with numpy.random.Generator(PCG64(seed)), mandatory seed, limits (n_paths ≤ 200 000, n_steps ≤ 2 520, stored paths ≤ 512 MiB), antithetic variates, mean/SE/95 % CI, analytic-mean z-check, terminal and max-drawdown quantiles, convergence table. P: explicit real_world_drift + drift_source, rate/carry refused. Q: r − q (SPOT, explicit carry) or 0 (FUTURES) from RateProvenance only, ACT/365F, contract_days = ceil(365T), real-world drift refused. risk_neutral_european_value(): discounted mean payoff, Q only.
+- backend/app/services/quant/risk_metrics.py — historical_var_es() (full revaluation, single or overlapping compounded h-period), parametric_var_es() (Normal; Student-t MLE with ν > 2; linear books only; √h only for Normal with Ljung-Box i.i.d. evidence), monte_carlo_var_es() (P scenarios only, full revaluation, convergence), closed forms normal_var_es()/student_t_var_es(), empirical_var_es() with order-statistic VaR CI and ES SE, backtest_var() with Kupiec POF, Christoffersen independence and conditional coverage.
+
+## 2. Conventions (math spec §7.1, §8.1)
+- PnL = V(t0 + h_cal, S_h) − V(t0, S_0) in INR; L = −PnL (positive = loss); VaR_α = α-quantile of L (numpy linear); ES_α = E[L | L ≥ VaR_α]; α ∈ {0.95, 0.99}; tail probability 1 − α. VaR/ES are P-measure.
+- Options fully repriced per scenario with the approved pricing.model_price; IV and rate held constant over the horizon (disclosed); each option has its own term-matched RateProvenance; options expiring within the horizon refused.
+- Every input must be at or before as_of_utc (equality allowed, never filtered); gaps/stale data → UNAVAILABLE; non-finite data → INVALID_INPUT; outliers counted, never trimmed.
+
+## 3. Implementer decisions for review (also SPRINT3B_ARCHITECT_REVIEW.md §10)
+(a) GBM only — MJD and block bootstrap are not in the authorized list. (b) Per-option RateProvenance keyed by position_id. (c) Options expiring within the horizon → UNSUPPORTED_ASSUMPTION. (d) MC dynamics horizon (horizon_years + time_basis) and calendar decay horizon (horizon_calendar) are both explicit. (e) < 10 tail observations → DEGRADED LOW_TAIL_SAMPLE (so 99 % historical VaR on < 1 000 days is DEGRADED). (f) Underlying position value reported as notional q·S_0. (g) Antithetic paths refused for VaR, allowed for Q valuation. (h) Student-t by MLE only.
+
+## 4. Files changed
+- New: backend/app/domain/risk.py, backend/app/services/quant/monte_carlo.py, backend/app/services/quant/risk_metrics.py, tests/test_sprint3b4_monte_carlo_risk.py (110 tests incl. parametrized cases).
+- Docs: docs/SPRINT3B_MATHEMATICAL_SPECIFICATION.md (§7.1, §8.1, status), docs/SPRINT3B_TEST_STRATEGY.md (§5, status), docs/SPRINT3B_ARCHITECT_REVIEW.md (§10, status note), docs/SPRINT3B_IMPLEMENTATION_PLAN.md, README.md, TASKS.md, docs/ARCHITECT_HANDOFF_REPORT.md (this report; R11 report archived), for Zip.md (zip name AstraQuant_Sprint3B_Slice4.zip; new test file in required entries).
+- Unchanged: every 3B.1–3B.3 module (pricing, greeks, iv_solver, valuation, rates, volatility, statistics, services/quant/__init__.py, domain/quant.py, domain/analytics.py), all earlier tests, all migrations, API routes, frontend.
+
+## 5. Tests (tests/test_sprint3b4_monte_carlo_risk.py)
+Reproducibility (same seed bit-identical, different seed differs, unseeded refused); provenance contents; not-a-forecast flags (is_forecast=True is a ValidationError); GBM analytic mean / log-moments, σ = 0, stored paths and drawdown; Q valuation vs Black-76 and BSM within 3.5 SE; antithetic SE reduction; P/Q separation (13 refusal cases); point-in-time (future s0, sigma, IV, rate publication, returns, backtest realizations); Normal reference values 0.02467280 / 0.03094069 / 0.03489522 / 0.03997821; Student-t ES vs numerical integral; empirical definition; historical linear and option-book full revaluation vs manual repricing (rel 1e-12); overlapping h-period compounding; √h refusals and the i.i.d.-only path; Student-t ν ≤ 2 refusal; MC VaR vs lognormal analytic quantile; MC option revaluation; MC refusals (Q, antithetic, as_of mismatch, failed simulation); convergence warning; Kupiec / Christoffersen / conditional coverage vs hand computation; look-ahead rejection; purity (no FastAPI/SQLAlchemy/HTTP/broker imports); approved-module SHA-256 pins.
+
+## 6. Verification on the developer machine
+scripts\verify_and_package.cmd, logs\verify_latest.log, run 2026-12-16 00:11–00:13 IST, every step exit code 0.
+- docker compose up -d -> exit 0; docker compose ps -> astraquant_timescaledb Up (healthy), 0.0.0.0:5433->5432
+- uv sync -> Checked 56 packages (no changes; no new dependencies for 3B.4)
+- Dev DB: uv run alembic upgrade head -> no pending migrations; uv run alembic current -> 20261215_0012 (head)
+- Fresh disposable TimescaleDB (astraquant_migration_test, Docker-assigned 127.0.0.1:55888, removed afterwards; dev DB untouched): current (none) -> upgrade head base→0001…0011→0012 -> current 20261215_0012 (head) -> downgrade to 20261208_0011 -> upgrade head -> 20261215_0012 (head); psql: PASS ck_macro_rates_benchmark_id, PASS ck_macro_rates_verified_ref, PASS ck_quant_runs_sha256_len
+- Dev DB re-check -> 20261215_0012 (head) unchanged
+- uv run pytest -q -> 535 passed, 1 warning in 31.53s (425 previous + 110 Slice 3B.4; warning is the pre-existing StarletteDeprecationWarning)
+- uv run ruff check . -> All checks passed!
+- uv run mypy backend -> Success: no issues found in 68 source files
+- npm run typecheck -> exit 0; npm run lint -> exit 0; npm test -> 1 file, 7 tests passed; npm run build -> 8/8 static pages
+- Architect ZIP -> D:\Trading\AstraQuant_Sprint3B_Slice4.zip, TOTAL_ENTRIES 159, FORBIDDEN_ENTRIES: 0 (rebuilt by scripts\package_only.cmd after this report was written)
+
+## 7. Requested Next Step
+Independent architect review of Slice 3B.4 and of decisions (a)–(h). STOP: Slice 3B.5 (API routes, frontend) not authorized.
+```
+
+---
+
+## Archive — Sprint 3B Slice 3B.3 Final Correction R11 Report (APPROVED and CLOSED)
+
+<details>
+<summary>2026-12-15 — Slice 3B.3 R11 Correction Report</summary>
 
 ```markdown
 # AstraQuant — Sprint 3B Slice 3B.3 Final Correction Report (R11)
@@ -52,6 +106,8 @@ scripts\verify_and_package.cmd, logs\verify_latest.log, run 2026-12-15 23:41–2
 ## 6. Requested Next Step
 Independent architect review of Slice 3B.3 (R8–R11 applied). STOP: Slice 3B.4 (Monte Carlo, VaR/ES) and 3B.5 (API routes, frontend) not authorized.
 ```
+
+</details>
 
 ---
 

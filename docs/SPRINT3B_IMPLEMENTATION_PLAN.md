@@ -1,9 +1,9 @@
 # AstraQuant — Sprint 3B Implementation Plan
 
-**Document Status:** Sprint 3B Planning Deliverable — planning completed. Slices 3B.1 and 3B.2 are **APPROVED and CLOSED** (2026-12-15). Slice 3B.3 is **implemented, with independent-review corrections R8–R10 and R11 applied, awaiting independent architect review**. Slices 3B.4–3B.5 are **not authorized**.  
+**Document Status:** Sprint 3B Planning Deliverable — planning completed. Slices 3B.1, 3B.2 and 3B.3 are **APPROVED and CLOSED** (2026-12-15). Slice 3B.4 is **implemented, awaiting independent architect review**. Slice 3B.5 is **not authorized**.  
 **Scope:** Backend Module Layout, Dependencies, Service Boundaries, Storage Justification, Caching, Provenance & Delivery Sequence  
 
-> **Implementation status (2026-12-15):** `numpy`, `scipy`, `statsmodels` are installed and locked; migration `20261215_0012` exists; `domain/quant.py` and `services/quant/{rates,pricing,greeks,iv_solver,valuation}.py` are implemented and tested. Slice 3B.3 adds `domain/analytics.py`, `services/quant/volatility.py` and `services/quant/statistics.py` (no migration: analytics are pure in-memory computations; `quant_calculation_runs` from 0012 remains available for future replay caching). `monte_carlo.py`, `risk_metrics.py`, `facade.py` and `api/v1/quant.py` are **not** implemented.
+> **Implementation status (2026-12-15):** `numpy`, `scipy`, `statsmodels` are installed and locked; migration `20261215_0012` exists; `domain/quant.py` and `services/quant/{rates,pricing,greeks,iv_solver,valuation}.py` are implemented and tested. Slice 3B.3 adds `domain/analytics.py`, `services/quant/volatility.py` and `services/quant/statistics.py` (no migration: analytics are pure in-memory computations; `quant_calculation_runs` from 0012 remains available for future replay caching). Slice 3B.4 adds `domain/risk.py`, `services/quant/monte_carlo.py` (GBM only; MJD and block bootstrap were not in the authorized scope) and `services/quant/risk_metrics.py` (no migration, pure computations). `facade.py` and `api/v1/quant.py` are **not** implemented (Slice 3B.5).
 
 ---
 
@@ -39,8 +39,8 @@ backend/app/
 │       ├── valuation.py            # Implemented: price + Greeks + RateProvenance (VALID only on VERIFIED rates)
 │       ├── volatility.py           # Historical CC, Parkinson, intraday Realized Vol, & no-extrapolation IV surface
 │       ├── statistics.py           # Moments, Jarque-Bera, Ljung-Box, ADF/KPSS, DFA & R/S Hurst + bootstrap CI
-│       ├── monte_carlo.py          # Seeded PCG64 GBM, Merton Jump-Diffusion & Stationary Block Bootstrap
-│       ├── risk_metrics.py         # Historical, Parametric Normal/Student-t, MC VaR/ES + Kupiec/Christoffersen tests
+│       ├── monte_carlo.py          # Implemented (3B.4): seeded PCG64 GBM under explicit P/Q, Q valuation (MJD/bootstrap not authorized)
+│       ├── risk_metrics.py         # Implemented (3B.4): Historical, Parametric Normal/Student-t, MC VaR/ES (full revaluation) + Kupiec/Christoffersen
 │       └── facade.py               # Orchestration service combining Sprint 3A ContractDiscovery + Scanner + Capability/Entitlement gates
 └── api/v1/
     └── quant.py                    # Thin read-only / pure-compute FastAPI endpoints delegating exclusively to services/quant/
