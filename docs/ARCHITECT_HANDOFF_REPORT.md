@@ -6,7 +6,45 @@ This document maintains a structured, copy-paste-ready engineering status report
 
 ---
 
-## Latest Report — Sprint 3B: Slice 3B.5 Correction R15 (Cache Prevention on Quant Responses)
+## Latest Report — Product Vision Reconciliation & Sprint 4 Readiness (Documentation Only)
+
+```markdown
+# AstraQuant — Product Vision Reconciliation & Sprint 4 Readiness Report
+Date: 2026-12-16 | Phase: between Sprint 3B.5 and Sprint 4 | Status: STOPPED — AWAITING OWNER DECISIONS AND SPRINT 4 AUTHORIZATION
+No code, schema, migration, route, dependency or approved specification was changed. Sprint 4 has not begun.
+
+## 0. Input
+Owner's "AstraQuant Master Project Vision & Technical Blueprint" (2026-12-16), §25 immediate task: verify the approved 3B.5 baseline, reconcile the blueprint with the repository, identify missing architecture documentation, prepare Sprint 4 architecture and data readiness, do not implement.
+
+## 1. Baseline verification (Sprint 3B.5)
+- Device listing of D:\Trading\AstraQuant (excluding caches, .venv, node_modules, logs, data): no source or document modified after the R15 handoff-report commit (13:59 IST).
+- Last full run, scripts\verify_and_package.cmd 2026-12-16 13:52:47–13:58:05 IST: 23/23 steps exit 0; pytest 671 passed; ruff clean; mypy clean (70 files); npm typecheck/lint pass; Vitest 19 passed; build 9/9; Alembic head 20261215_0012 with fresh-DB upgrade/downgrade/upgrade and 3 psql CHECK probes PASS; engine SHA-256 pins pass.
+- Not re-run this round: the full verification script, because only Markdown files changed since that run. scripts\package_only.cmd was not run either: the architect ZIP D:\Trading\AstraQuant_Sprint4_Readiness.zip was built from the verified R15 package (176 entries, 0 forbidden) by replacing TASKS.md, for Zip.md and this report and adding the two new documents (178 entries; every replaced or added entry byte-identical to the repository copy).
+- Status discrepancy D1: blueprint header calls 3B.5 the "current approved milestone"; repository still records 3B.5 (with R15) as awaiting review. Status lines left unchanged pending explicit confirmation.
+
+## 2. Reconciliation (docs/PRODUCT_VISION_RECONCILIATION.md)
+- Matches: fail-closed UNAVAILABLE/DEGRADED, four data tiers (OHLCV/L1/L2/L3 = blueprint Tiers 0–3), observed vs inferred aggressor with UNKNOWN preserved, data quality and sequence-gap invalidation, effective-dated NSE reference data, approved quant capabilities, tech stack and deferrals, Sprint 0–9 roadmap order.
+- Conflicts: C1 long-term live broker execution vs ADR-003 / AGENTS.md / MASTER_ARCHITECTURE "never" wording (no change now; future separate ADR; ADR-003 still "Proposed"); C2 ATR/ADX vs "no conventional indicators"; C3 20 vs 19 terminal views; C4 session_id not stored on OHLCV; C5 NSE session constants in the approved volatility module and in the order-flow spec (not changed; Sprint 4 to use exchange_sessions); C6 stale statuses (MASTER_ARCHITECTURE, ORDERFLOW_SPECIFICATION and DATA_ENTITLEMENTS still Draft; ADR-006/007 Proposed; roadmap Sprint 2 line).
+- Gaps G1–G13: no in-repo vision document, decision-output taxonomy (LONG/SHORT/WAIT/NO TRADE), strategy definition schema, independent risk gate, backtesting spec, regime engine (no sprint assigned), virtual trading spec, multi-asset adapters, layer-to-module map, security/environment separation, monitoring/audit, multi-agent review framework, broker execution architecture (prohibited until authorized).
+- Decisions D1–D5 listed.
+
+## 3. Sprint 4 readiness (docs/SPRINT4_ARCHITECTURE_AND_DATA_READINESS.md)
+- Ready: TickTradeRecord with aggressor provenance; BBO/L2/L3 records; Parquet tick_trades + DuckDB with capability checks; FeatureCapability gates FOOTPRINT, DELTA_CVD, TICK_EXACT_VOLUME_PROFILE, COARSE_VOLUME_PROFILE; entitlement gates; QA and gap invalidation; tick/lot/session history; synthetic L1/L2/L3 fixtures.
+- Missing: services/orderflow, order-flow API routes, footprint_bars/cvd_series/volume_profiles tables (planned DDL only), lightweight-charts package.
+- Data: no real source registered; all data synthetic. Candidate paths A–E. Path A (NSE Data & Analytics Historical Order & Trade Data, FAO; spec v1.19: orders + trades with buy/sell order numbers, ~15 µs jiffy timestamps, quantities in lots, trim daily / full after 30–90 days) is the only identified path for genuine historical footprint/CVD, subject to licence verification. Retail broker WebSocket full mode (5-level depth, last traded quantity) is not documented as every trade and cannot give a genuine footprint.
+- Proposed architecture (services/orderflow modules, integer-tick binning, exchange_sessions boundaries, read-only GET routes with the 3B.5 guards) and slicing 4.1–4.5; decisions D-S1–D-S6; documentation to write (order-flow mathematical spec, plan, test strategy, API contracts, ADR-008 aggressor from order match, ADR-009 if Path A).
+
+## 4. Files changed
+- New: docs/PRODUCT_VISION_RECONCILIATION.md, docs/SPRINT4_ARCHITECTURE_AND_DATA_READINESS.md
+- Updated: TASKS.md (two documentation items and a decision gate), this report (R15 report archived), for Zip.md (zip AstraQuant_Sprint4_Readiness.zip; two new required entries)
+
+## 5. Requested Next Step
+Owner/architect decisions D1–D5 and D-S1–D-S6, then a formal Sprint 4 authorization. STOP: Sprint 4 not started.
+```
+
+---
+
+## Archive — Sprint 3B Slice 3B.5 Correction R15 Report (reconciliation round followed; approval status pending D1)
 
 ```markdown
 # AstraQuant — Sprint 3B Slice 3B.5 Correction Report (R15)

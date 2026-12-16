@@ -158,7 +158,10 @@
 - [x] **R15 — server-side cache prevention:** `QuantNoStoreMiddleware` (pure ASGI, outermost user middleware) sets `Cache-Control: no-store, private` and `Pragma: no-cache` on every `/api/v1/quant` HTTP response (200 incl. engine statuses, 422 validation / `QuantRequestError` / `CapabilityError` / R13 / R14, 404, CORS preflight). The generic `/quant` 500 handler sets the same headers itself, because Starlette sends that response outside all user middleware. Non-quant routes unchanged.
   - `tests/test_sprint3b5_r15_cache_headers.py` (14 tests); existing tests unchanged; full suite `671 passed`.
   - Docs: API contracts §4.2, architect review §14, test strategy §7.4, handoff report.
-- [ ] **GATE:** Independent architect review of Slice 3B.5 (after R13–R15). Sprint 4 not authorized.
+- [ ] **GATE:** Independent architect review of Slice 3B.5 (after R13–R15). Sprint 4 not authorized. *(The owner's product-vision blueprint of 2026-12-16 calls 3B.5 the "current approved milestone"; awaiting explicit confirmation, decision D1 in `docs/PRODUCT_VISION_RECONCILIATION.md`.)*
+- [x] Product-vision blueprint reconciliation (2026-12-16, documentation only): baseline re-verified, conflicts C1–C6, gaps G1–G13, decisions D1–D5 → `docs/PRODUCT_VISION_RECONCILIATION.md`.
+- [x] Sprint 4 architecture and data readiness (2026-12-16, documentation only; no implementation): existing foundations, missing pieces, candidate data paths A–E, proposed slicing 4.1–4.5, decisions D-S1–D-S6 → `docs/SPRINT4_ARCHITECTURE_AND_DATA_READINESS.md`.
+- [ ] **GATE:** Owner decisions D1–D5 and D-S1–D-S6, then formal Sprint 4 authorization.
 - [x] Live PostgreSQL/TimescaleDB: `uv run alembic current` -> `20261215_0012 (head)` on the local Docker database (`astraquant_timescaledb`, healthy), verified 2026-12-15 via `scripts/verify_and_package.cmd`.
 - [x] Repeatable verification + packaging: `scripts/verify_and_package.cmd` runs docker, uv sync, alembic upgrade/current, pytest, ruff, mypy, frontend typecheck/lint/test/build and the `for Zip.md` architect ZIP, logging to `logs/verify_latest.log`.
 
