@@ -1,7 +1,7 @@
 # TASKS.md — AstraQuant Implementation Roadmap & Sprint Tracker
 
-**Current Phase:** Sprint 3B — Slices 3B.1–3B.4 **APPROVED and CLOSED** (3B.4 after correction R12); Slice 3B.5 (read-only `/api/v1/quant` API + `/quant` terminal view) **APPROVED and CLOSED** by the project owner (decision D1, 2026-12-16), including corrections R13, R14 and R15. Owner decisions D1–D5 and D-S1–D-S6 recorded in [docs/DECISION_REGISTER.md](docs/DECISION_REGISTER.md)  
-**Gate Status:** **STOPPED AFTER SPRINT 3B — WAITING FOR THE MULTI-AGENT GOVERNANCE SETUP** *(Sprint 4 implementation is NOT authorized; its slicing 4.1–4.5 is accepted (D-S6) but not started. No real RBI/FBIL rate ingestion. No live broker integration or execution. No ML/agentic research.)*  
+**Current Phase:** Sprint 3B — Slices 3B.1–3B.4 **APPROVED and CLOSED** (3B.4 after correction R12); Slice 3B.5 (read-only `/api/v1/quant` API + `/quant` terminal view) **APPROVED and CLOSED** by the project owner (decision D1, 2026-12-16), including corrections R13, R14 and R15. Owner decisions D1–D5 and D-S1–D-S6 recorded in [docs/governance/DECISION_REGISTER.md](docs/governance/DECISION_REGISTER.md) (moved from `docs/DECISION_REGISTER.md`)  
+**Gate Status:** **STOPPED — MULTI-AGENT GOVERNANCE SETUP DELIVERED, AWAITING OWNER APPROVAL (GOV-1)** *(Sprint 4 implementation is NOT authorized; its slicing 4.1–4.5 is accepted (D-S6) but not started. No real RBI/FBIL rate ingestion. No live broker integration or execution. No ML/agentic research.)*  
 **Authoritative Architecture:** [docs/MASTER_ARCHITECTURE.md](docs/MASTER_ARCHITECTURE.md)
 
 ---
@@ -162,9 +162,20 @@
 - [x] Product-vision blueprint reconciliation (2026-12-16, documentation only): baseline re-verified, conflicts C1–C6, gaps G1–G13, decisions D1–D5 → `docs/PRODUCT_VISION_RECONCILIATION.md`.
 - [x] Sprint 4 architecture and data readiness (2026-12-16, documentation only; no implementation): existing foundations, missing pieces, candidate data paths A–E, proposed slicing 4.1–4.5, decisions D-S1–D-S6 → `docs/SPRINT4_ARCHITECTURE_AND_DATA_READINESS.md`.
 - [x] Owner decisions D1–D5 and D-S1–D-S6 recorded (2026-12-16) → `docs/DECISION_REGISTER.md`; owner-approved product vision stored as non-authoritative `docs/PRODUCT_VISION.md` (D5); `ORDERFLOW_SPECIFICATION.md` conditionally accepted (D4); decision closure report in `docs/ARCHITECT_HANDOFF_REPORT.md`.
-- [ ] **GATE:** Multi-agent governance setup (owner), then formal Sprint 4 authorization.
+- [x] Multi-agent governance setup delivered (2026-12-16) → see *Governance Setup* below.
+- [ ] **GATE:** Owner approval of the governance setup (GOV-1), then formal Sprint 4 authorization.
 - [x] Live PostgreSQL/TimescaleDB: `uv run alembic current` -> `20261215_0012 (head)` on the local Docker database (`astraquant_timescaledb`, healthy), verified 2026-12-15 via `scripts/verify_and_package.cmd`.
 - [x] Repeatable verification + packaging: `scripts/verify_and_package.cmd` runs docker, uv sync, alembic upgrade/current, pytest, ruff, mypy, frontend typecheck/lint/test/build and the `for Zip.md` architect ZIP, logging to `logs/verify_latest.log`.
+
+---
+
+## Governance Setup *(Delivered 2026-12-16 — awaiting owner approval, GOV-1)*
+
+- [x] Seven Claude Code agents in `.claude/agents/` (principal-architect, implementation-lead, quant-reviewer, market-data-reviewer, security-reviewer, qa-reviewer, frontend-reviewer); reviewers limited to `Read, Grep, Glob, Bash`.
+- [x] Governance documents in `docs/governance/` (`AGENT_GOVERNANCE.md`, `REVIEW_CHECKLIST.md`, `SPRINT_ACCEPTANCE_TEMPLATE.md`, `DECISION_REGISTER.md` (moved), `KNOWN_RISKS.md`) and root `CLAUDE.md`.
+- [x] Deterministic guards: Claude Code PreToolUse hook (`.claude/settings.json` → `scripts/governance/claude_pre_tool_guard.py`), git hooks in `.githooks/` (pre-commit, commit-msg, pre-push), protected paths in `scripts/governance/protected_paths.txt`, acceptance-report checker `scripts/governance/check_review_evidence.py`, tests `tests/test_governance_guards.py`.
+- [ ] **GATE:** Owner approves GOV-1, activates the git hooks (`git config core.hooksPath .githooks`) and trusts the folder in Claude Code.
+- [ ] **GATE:** Owner formally authorizes Sprint 4 (governance step 1 onwards).
 
 ---
 
@@ -172,7 +183,7 @@
 
 ### Sprint 4: Order-Flow Core (`L1`+) — Footprint, Volume Profile & Delta/CVD
 *(Depends on: Sprint 2 & Sprint 3; tick-exact mode gated to verified `L1`+ data)*
-*(Slicing accepted 2026-12-16, decision D-S6; implementation NOT authorized. See `docs/SPRINT4_ARCHITECTURE_AND_DATA_READINESS.md` and `docs/DECISION_REGISTER.md`.)*
+*(Slicing accepted 2026-12-16, decision D-S6; implementation NOT authorized. See `docs/SPRINT4_ARCHITECTURE_AND_DATA_READINESS.md` and `docs/governance/DECISION_REGISTER.md`.)*
 - [ ] 4.1 `SPRINT4_ORDERFLOW_MATHEMATICAL_SPECIFICATION.md` (independently reviewed before any engine code, D-S3), then aggressor classification (`BUY`/`SELL`/`UNKNOWN` preserved; order-match-derived side labelled `INFERRED` with its own method, never `OBSERVED`, D-S2), footprint, delta and CVD engines on synthetic fixtures
 - [ ] 4.2 Volume profile engine (`POC`/`VAH`/`VAL`/`HVN`/`LVN`; `EXACT_TICK` and `INFERRED_COARSE`)
 - [ ] 4.3 Persistence decision review + read-only API; results computed on read, no migration `0013` unless separately approved (D-S4)

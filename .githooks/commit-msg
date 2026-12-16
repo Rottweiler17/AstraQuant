@@ -1,0 +1,4 @@
+#!/bin/sh
+# AstraQuant governance hook (installed with: git config core.hooksPath .githooks)
+# Runs a read-only Python check; see scripts/governance/git_commit_msg.py
+exec uv run --no-project python "$(git rev-parse --show-toplevel)/scripts/governance/git_commit_msg.py" "$@"

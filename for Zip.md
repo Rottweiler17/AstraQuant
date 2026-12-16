@@ -6,7 +6,7 @@ Run the following PowerShell script from the repository root (`D:\Trading\AstraQ
 $ErrorActionPreference = "Stop"
 
 $sourceRoot = (Resolve-Path "D:\Trading\AstraQuant").Path
-$destZip    = "D:\Trading\AstraQuant_Decision_Closure.zip"
+$destZip    = "D:\Trading\AstraQuant_Governance_Setup.zip"
 $destZipFull = [System.IO.Path]::GetFullPath($destZip)
 
 # Directories excluded at ANY depth (never descended into)
@@ -229,7 +229,33 @@ try {
         "docs/PRODUCT_VISION_RECONCILIATION.md",
         "docs/SPRINT4_ARCHITECTURE_AND_DATA_READINESS.md",
         "docs/DECISION_REGISTER.md",
-        "docs/PRODUCT_VISION.md"
+        "docs/PRODUCT_VISION.md",
+        "CLAUDE.md",
+        ".gitattributes",
+        ".claude/settings.json",
+        ".claude/agents/principal-architect.md",
+        ".claude/agents/implementation-lead.md",
+        ".claude/agents/quant-reviewer.md",
+        ".claude/agents/market-data-reviewer.md",
+        ".claude/agents/security-reviewer.md",
+        ".claude/agents/qa-reviewer.md",
+        ".claude/agents/frontend-reviewer.md",
+        ".githooks/pre-commit",
+        ".githooks/commit-msg",
+        ".githooks/pre-push",
+        "scripts/governance/protected_paths.txt",
+        "scripts/governance/guard_lib.py",
+        "scripts/governance/claude_pre_tool_guard.py",
+        "scripts/governance/git_pre_commit.py",
+        "scripts/governance/git_commit_msg.py",
+        "scripts/governance/git_pre_push.py",
+        "scripts/governance/check_review_evidence.py",
+        "tests/test_governance_guards.py",
+        "docs/governance/AGENT_GOVERNANCE.md",
+        "docs/governance/REVIEW_CHECKLIST.md",
+        "docs/governance/SPRINT_ACCEPTANCE_TEMPLATE.md",
+        "docs/governance/DECISION_REGISTER.md",
+        "docs/governance/KNOWN_RISKS.md"
     )
     foreach ($req in $required) {
         if ($entries -notcontains $req) {

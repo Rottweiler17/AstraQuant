@@ -6,7 +6,86 @@ This document maintains a structured, copy-paste-ready engineering status report
 
 ---
 
-## Latest Report — Owner Decision Closure (D1–D5, D-S1–D-S6; Documentation Only)
+## Latest Report — Multi-Agent Engineering Governance Setup (GOV-1; No Product Code)
+
+```markdown
+# AstraQuant — Multi-Agent Engineering Governance Setup Report
+Date: 2026-12-16 | Phase: Sprint 3B closed; Sprint 4 not authorized | Status: STOPPED — WAITING FOR HUMAN OWNER APPROVAL (GOV-1)
+No product code, schema, migration, route, dependency, provider, ADR file or approved quantitative engine was changed. Sprint 4 has not begun. Everything below is a proposal until the owner approves GOV-1.
+
+## 0. Input and baseline
+Owner message "AstraQuant — Multi-Agent Engineering Governance Setup" (2026-12-16).
+Baseline inspected from .git: HEAD = by-agents a6a3bbeadbbb0c71927d932b954a402737729810 (decision closure); approved 3B.5 code fa5982dd93a6c129cf707188d2d79a514ca6e9b4 (Claude-version); main a794cd46ee0b5672d4f5e877508976a11e5f8ddd; branch development; no tags; no git hooks installed; no CLAUDE.md. Existing commits and branches untouched (no git command was run on the PC).
+Claude Code: 2.1.348 in the build container (frontmatter and hook formats checked against the current Claude Code documentation). The version installed on the PC was not checked.
+
+## 1. Files created
+Delivery note: the remote file tools are not allowed to write inside a `.claude` folder, so the 7 agent files and .claude/settings.json were delivered to D:\Trading\AstraQuant_claude_install\ with INSTALL.cmd (copies only; never overwrites an existing settings.json). They are also in the zip at their final paths. Until the owner runs INSTALL.cmd, the agents and the Claude Code hook are not active in the repository.
+Agents (.claude/agents/, frontmatter fields only name, description, tools, model: inherit, color):
+- principal-architect.md, implementation-lead.md, quant-reviewer.md, market-data-reviewer.md, security-reviewer.md, qa-reviewer.md, frontend-reviewer.md
+Claude Code settings: .claude/settings.json (PreToolUse hook on Edit|Write|MultiEdit|NotebookEdit|Bash; deny Read/Edit of ./.env)
+Governance docs (docs/governance/): AGENT_GOVERNANCE.md, REVIEW_CHECKLIST.md, SPRINT_ACCEPTANCE_TEMPLATE.md, DECISION_REGISTER.md (moved from docs/DECISION_REGISTER.md, which is now a pointer; GOV-1 entry added as PROPOSED), KNOWN_RISKS.md
+Guards (scripts/governance/): protected_paths.txt, guard_lib.py, claude_pre_tool_guard.py, git_pre_commit.py, git_commit_msg.py, git_pre_push.py, check_review_evidence.py
+Git hooks (.githooks/): pre-commit, commit-msg, pre-push (sh wrappers calling the Python scripts); .gitattributes keeps them LF
+Root: CLAUDE.md (imports AGENTS.md and AGENT_GOVERNANCE.md)
+Tests: tests/test_governance_guards.py (128 tests)
+Updated: TASKS.md, README.md, for Zip.md (zip name and required entries), this report.
+
+## 2. Agent roles and tool restrictions
+| Agent | Role | Tools | Can edit? |
+| principal-architect | Pre-implementation and final independent review; APPROVE / REJECT / CONDITIONAL APPROVAL recommendation; separates verified from reported evidence; never approves on passing tests alone | Read, Grep, Glob, Bash | No |
+| implementation-lead | Scoped plan, implementation inside authorized scope, fixes, handoff; never claims architect approval; stops at gates | all (inherited), subject to the hook | Yes, outside protected paths |
+| quant-reviewer | Formulas, conventions, numerical stability, point-in-time causality, provenance | Read, Grep, Glob, Bash | No |
+| market-data-reviewer | Capability tiers, OBSERVED/INFERRED/UNKNOWN, licensing; never accepts unsupported data claims | Read, Grep, Glob, Bash | No |
+| security-reviewer | Secrets, error exposure, input limits, read-only routes, virtual-only isolation, dependencies | Read, Grep, Glob, Bash | No |
+| qa-reviewer | Runs permitted tests and checks, coverage and edge cases; does not modify code | Read, Grep, Glob, Bash | No |
+| frontend-reviewer | UI honesty of UNAVAILABLE/DEGRADED, types vs. contracts, accessibility | Read, Grep, Glob, Bash | No |
+Reviewer Bash is limited by the hook to a read-only allowlist (git inspection, pytest, ruff check, ruff format --check, mypy, read-only alembic, npm run typecheck/lint/test, file viewing); redirection and command substitution are refused.
+
+## 3. Hooks
+- Claude Code PreToolUse (scripts/governance/claude_pre_tool_guard.py): blocks writes by reviewer agents; blocks edits to protected paths by any agent; blocks force push, reset --hard, rebase/filter-branch, commit --amend, tag delete/move, branch -D, git clean -f, --no-verify, changing core.hooksPath, ASTRAQUANT_OWNER_OVERRIDE, rm -rf, alembic downgrade/stamp and whole-repo ruff format; blocks write-like Bash naming a protected path (heuristic). Exit 2 with a reason; malformed input fails closed.
+- git pre-commit: protected paths (owner override ASTRAQUANT_OWNER_OVERRIDE=1, set by the owner only), .env files, secret patterns in added lines, ruff check on staged .py, ruff format --check on new .py only, mypy backend when backend .py is staged.
+- git commit-msg: Conventional Commits subject ≤ 100 chars; approval claims must name the owner.
+- git pre-push: approved-engine SHA pins, virtual-only isolation tests, governance tests.
+No hook deletes files, modifies files, or executes commands taken from its input.
+
+## 4. Tests and checks performed (build container, Linux, Claude Code 2.1.348)
+- tests/test_governance_guards.py: 128 passed.
+- Full backend suite: 799 passed (671 existing + 128 new), 1 warning (existing starlette TestClient deprecation).
+- uv run ruff check . : All checks passed. ruff format --check on the new Python files only: 7 files already formatted. uv run mypy backend: no issues in 70 files; mypy on scripts/governance + new test: no issues in 7 files.
+- claude plugin validate .claude/agents: "Validation passed".
+- Hook command exactly as written in .claude/settings.json, fed sample hook JSON: reviewer Write → exit 2; Edit of backend/app/domain/quant.py → exit 2; git push --force → exit 2; Edit of docs/NEW.md → exit 0.
+- Real git in a temporary copy with core.hooksPath=.githooks: commit touching backend/app/domain/risk.py refused by pre-commit; subject "bad message" refused by commit-msg; "docs: add notes" committed; pre-push targets: 142 passed.
+- NOT done: a live Claude Code session using the agents (the container's Claude Code is not signed in; headless runs also ignore project hooks until the folder is trusted). Agent discovery was checked by the validator and frontmatter tests, not by a live /agents listing.
+- PC verification (scripts\verify_and_package.cmd): see section 6.
+
+## 5. Known limitations
+See docs/governance/KNOWN_RISKS.md (G-1 to G-9): subagent reviewers are not fully independent of the calling session; Bash protected-write detection is heuristic (git pre-commit is the second layer); the Claude Code hook fails open if uv cannot start; git hooks are inactive until the owner runs `git config core.hooksPath .githooks` and humans can bypass them with --no-verify; project hooks need the folder to be trusted; the PC's Claude Code version was not checked; dependency manifests are protected, so D-S5 work needs an owner unlock; no baseline tags exist.
+
+## 6. PC verification
+NOT RUN in this round. tests/test_governance_guards.py checks the files under .claude/, which are not in the repository until the owner runs INSTALL.cmd; running scripts\verify_and_package.cmd before that would fail those tests (and the zip's required-entry check) for a reason that is not a defect. The zip D:\Trading\AstraQuant_Governance_Setup.zip was therefore built in the container from AstraQuant_Decision_Closure.zip plus the new and changed files, not by package_only. Next step after install: run scripts\verify_and_package.cmd and record the results here. All results in section 4 come from the build container, not the PC.
+
+## 7. How to invoke
+- `/agents` in Claude Code inside D:\Trading\AstraQuant lists them.
+- As a subagent: "Use the security-reviewer agent to review the last commit" or @agent-security-reviewer.
+- As its own session (recommended for independent review): `claude --agent principal-architect`.
+- Acceptance reports: copy docs/governance/SPRINT_ACCEPTANCE_TEMPLATE.md, then `uv run --no-project python scripts/governance/check_review_evidence.py <report.md>`.
+
+## 8. Owner actions requested
+0. Double-click D:\Trading\AstraQuant_claude_install\INSTALL.cmd to put the agents and settings into D:\Trading\AstraQuant\.claude (or copy them by hand).
+1. Review and approve or reject GOV-1 (docs/governance/DECISION_REGISTER.md).
+2. Commit the new files (they are protected, so commit them before activating the hooks, or with ASTRAQUANT_OWNER_OVERRIDE=1 afterwards).
+3. Activate the git hooks: `git config core.hooksPath .githooks`.
+4. Open Claude Code in the repo and trust the folder, so the project hook runs.
+5. Optional: tag the baseline, e.g. `git tag -a sprint-3b5-approved fa5982dd -m "Sprint 3B.5 approved (D1)"`.
+6. Authorize Sprint 4 separately when ready (governance step 1).
+
+## 9. Requested Next Step
+STOP. Waiting for the human owner's decision on GOV-1. Sprint 4 implementation has not started.
+```
+
+---
+
+## Archive — Owner Decision Closure (D1–D5, D-S1–D-S6; Documentation Only; superseded by the governance setup report above)
 
 ```markdown
 # AstraQuant — Owner Decision Closure Report

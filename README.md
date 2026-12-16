@@ -64,6 +64,8 @@
 | [SPRINT3_ACCEPTANCE_REPORT.md](docs/SPRINT3_ACCEPTANCE_REPORT.md) | Sprint 3A official reference verification, NSE F&O contract master & discovery checklist |
 | [SPRINT3B_ARCHITECT_REVIEW.md](docs/SPRINT3B_ARCHITECT_REVIEW.md) | Sprint 3B implementer planning review (PR1–PR7) and Independent Review Round 1 corrections (IR1–IR5) |
 | [ARCHITECT_HANDOFF_REPORT.md](docs/ARCHITECT_HANDOFF_REPORT.md) | Copy-paste status reports for Principal Architect review |
+| [AGENT_GOVERNANCE.md](docs/governance/AGENT_GOVERNANCE.md) | Multi-agent governance: authority, roles, 11-step review sequence, severity, evidence, release criteria |
+| [DECISION_REGISTER.md](docs/governance/DECISION_REGISTER.md) | Owner decisions (D1–D5, D-S1–D-S6, GOV-1) |
 
 ---
 
@@ -74,6 +76,7 @@
 - **Sprint 2:** Approved (vendor-independent `MarketDataPort`, synthetic multi-tier fixtures, stream-isolated QA, atomic Parquet + DuckDB committed-manifest visibility, Next.js research terminal shell).
 - **Sprint 3A:** Approved. Implemented & review corrections applied (`docs/REFERENCE_REGISTER.md` official circulars + `UNVERIFIED` gaps, Alembic `20261208_0006` & `20261208_0007`, contract-specific `NSE/FAOP/70616` lot transitions, fail-closed `exchange_sessions` holiday checks, monthly `NSE/FAOP/67135` `FUTIDX` tick determinations, honest `NEATFO` core-column parser, read-only `/api/v1/contracts/*` APIs, and `/contracts` Next.js panel); signed off.
 - **Sprint 3B:** Planning completed. Slices 3B.1 (`numpy`/`scipy`/`statsmodels`, migration `20261215_0012` `macro_rates` + `quant_calculation_runs`, VERIFIED-only entitlement-gated `RateSelectionService`) and 3B.2 (Black-76/BSM pricing, standardized Greeks, bracketed Brent IV solver, `DEGRADED` status with explicit warnings on unverified or term-proxy rates) implemented, with Independent Review Rounds 1–2 corrections applied; **APPROVED and CLOSED** (2026-12-15). Slice 3B.3 (volatility analytics & statistical/Hurst engine, `volatility.py`, `statistics.py`) with corrections R8–R11 **APPROVED and CLOSED** (2026-12-15). Slice 3B.4 (seeded GBM Monte Carlo under explicit P/Q measures, historical / parametric / Monte Carlo VaR and Expected Shortfall with full option revaluation, Kupiec/Christoffersen backtesting; `monte_carlo.py`, `risk_metrics.py`, `domain/risk.py`) implemented with independent-review correction R12 (rate provenance validation), **APPROVED and CLOSED**. Slice 3B.5 (read-only `GET /api/v1/quant/*` endpoints over the approved engines and the `/quant` Quant Analytics terminal view, with corrections R13–R15) **APPROVED and CLOSED** by the project owner (decision D1, 2026-12-16).
-- **Sprint 4:** Slicing accepted (D-S6); implementation not authorized. Owner decisions: [docs/DECISION_REGISTER.md](docs/DECISION_REGISTER.md).
+- **Governance:** multi-agent governance setup delivered 2026-12-16 (agents in `.claude/agents/`, docs in `docs/governance/`, hooks); awaiting owner approval (GOV-1).
+- **Sprint 4:** Slicing accepted (D-S6); implementation not authorized. Owner decisions: [docs/governance/DECISION_REGISTER.md](docs/governance/DECISION_REGISTER.md).
 - **Sprint 5+:** Not authorized.
 - **Product vision:** [docs/PRODUCT_VISION.md](docs/PRODUCT_VISION.md) (non-authoritative; implementation is governed by `docs/MASTER_ARCHITECTURE.md`, the ADRs, approved specifications and the roadmap).

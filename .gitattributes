@@ -1,0 +1,2 @@
+# Git hook scripts must keep LF line endings so that #!/bin/sh works on every checkout.
+.githooks/* text eol=lf

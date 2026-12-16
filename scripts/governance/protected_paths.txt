@@ -1,0 +1,56 @@
+# AstraQuant protected paths (owner-controlled).
+#
+# Changes to these paths need explicit human-owner authorization. They are enforced by:
+#   - scripts/governance/claude_pre_tool_guard.py  (Claude Code PreToolUse hook: blocks Edit/Write and
+#     obvious Bash writes by any agent)
+#   - scripts/governance/git_pre_commit.py         (git pre-commit hook: blocks staged changes)
+# Only the human owner edits this file, outside Claude Code. To authorize a change, the owner either
+# removes/comments the pattern for the duration of the authorized work, or commits with
+# ASTRAQUANT_OWNER_OVERRIDE=1 set in their own shell (agents are blocked from setting it).
+#
+# Syntax: one pattern per line, paths relative to the repository root, forward slashes.
+#   ends with "/"  -> the whole directory
+#   contains * ? [ -> fnmatch glob on the relative path
+#   starts with "!" -> exception (checked first)
+#   otherwise      -> exact file
+
+# Exceptions
+!.env.example
+
+# Approved quantitative engines and contracts (Sprint 3B, owner decision D1)
+backend/app/services/quant/
+backend/app/domain/quant.py
+backend/app/domain/analytics.py
+backend/app/domain/risk.py
+
+# Database migrations: new or changed migrations need owner approval (D-S4)
+backend/app/db/migrations/versions/
+
+# SHA-256 pins of the approved engines
+tests/test_sprint3b4_monte_carlo_risk.py
+
+# Accepted ADRs (new ADR files are allowed; existing ones are not edited)
+docs/ADR/00[1-7]-*.md
+
+# Owner-approved documents
+docs/PRODUCT_VISION.md
+docs/governance/AGENT_GOVERNANCE.md
+
+# Dependency and infrastructure manifests: new dependencies or infrastructure need owner approval
+pyproject.toml
+uv.lock
+frontend/package.json
+frontend/package-lock.json
+docker-compose.yml
+
+# Governance machinery (self-protection)
+.claude/
+.githooks/
+.gitattributes
+scripts/governance/
+CLAUDE.md
+AGENTS.md
+
+# Secrets
+.env
+.env.*
