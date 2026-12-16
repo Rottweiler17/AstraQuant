@@ -1,7 +1,7 @@
 # TASKS.md — AstraQuant Implementation Roadmap & Sprint Tracker
 
-**Current Phase:** Sprint 3B — Slices 3B.1, 3B.2 & 3B.3 **APPROVED and CLOSED** (2026-12-15); Slice 3B.4 (Monte Carlo simulation, VaR/ES, backtesting) **implemented; awaiting independent architect review**  
-**Gate Status:** **STOPPED AFTER SLICE 3B.4** *(Slice 3B.5 (API routes, frontend) is NOT authorized. No real RBI/FBIL rate ingestion. No live broker integration or execution. No ML/agentic research.)*  
+**Current Phase:** Sprint 3B — Slices 3B.1–3B.4 **APPROVED and CLOSED** (3B.4 after correction R12); Slice 3B.5 (read-only `/api/v1/quant` API + `/quant` terminal view) **implemented; awaiting independent architect review**  
+**Gate Status:** **STOPPED AFTER SLICE 3B.5** *(Sprint 4 is NOT authorized. No real RBI/FBIL rate ingestion. No live broker integration or execution. No ML/agentic research.)*  
 **Authoritative Architecture:** [docs/MASTER_ARCHITECTURE.md](docs/MASTER_ARCHITECTURE.md)
 
 ---
@@ -78,15 +78,15 @@
 
 ---
 
-## Sprint 3B: Quantitative Core & Volatility/Greeks Engine *(Slices 3B.1–3B.3 APPROVED & CLOSED — Slice 3B.4 Implemented, Awaiting Independent Review)*
+## Sprint 3B: Quantitative Core & Volatility/Greeks Engine *(Slices 3B.1–3B.4 APPROVED & CLOSED — Slice 3B.5 Implemented, Awaiting Independent Review)*
 
 **Status summary:**
 - Planning: completed (math spec, rate research, ADR-006/007, plan, API contracts, test strategy).
 - Slices 3B.1 & 3B.2: implemented; Independent Review Round 1 corrections IR1–IR5 applied (2026-12-15).
 - Slices 3B.1 & 3B.2: **APPROVED and CLOSED** by the independent architect (2026-12-15, `AstraQuant_Sprint3B_Slice1-2_R6.zip`; decision points (a) and (b) accepted). Approved baseline — not to be refactored.
 - Slice 3B.3: implemented with corrections R8–R11; **APPROVED and CLOSED** (2026-12-15, `AstraQuant_Sprint3B_Slice3_R11.zip`). The R11 implementation is the approved baseline — not to be refactored.
-- Slice 3B.4: **authorized and implemented** (2026-12-15); **awaiting independent architect review**.
-- Slice 3B.5: **not authorized**.
+- Slice 3B.4: **authorized and implemented** (2026-12-15); independent review found R12 (applied 2026-12-16); **APPROVED and CLOSED** (frozen by the 3B.5 authorization).
+- Slice 3B.5: **authorized and implemented** (2026-12-16); **awaiting independent architect review**.
 
 **Planning deliverables:**
 - [x] Primary-source reference-rate research & discounting methodology (`docs/SPRINT3B_REFERENCE_RATE_RESEARCH.md`, `ADR-006`, `docs/REFERENCE_REGISTER.md` `REF-RATE-001`..`003`) covering RBI 91-Day T-Bill & FBIL Overnight MIBOR (incl. Press Release `7/2025-26` effective `2025-08-04` and FBIL Benchmarks License Agreement gate)
@@ -136,8 +136,20 @@
   - Decision: MJD and block bootstrap (planning §7) are not in the 3B.4 authorized list and were not implemented.
   - `tests/test_sprint3b4_monte_carlo_risk.py` (110 tests incl. parametrized cases); full suite `535 passed`.
   - Docs: math spec §7.1/§8.1, test strategy §5, architect review §10, implementation plan, README, handoff report.
-- [ ] **GATE:** Independent architect review of Slice 3B.4 & authorization for Slice 3B.5.
-- [ ] Slice 3B.5: `/api/v1/quant/*` read-only routes + frontend IV/Greeks/risk provenance panel
+- [x] Independent review of `AstraQuant_Sprint3B_Slice4.zip` → correction R12 (2026-12-16).
+- [x] **R12 — rate provenance validation** (`monte_carlo.rate_problem()` only): naive `publication_ts_utc` → `INVALID_INPUT` before any comparison (was an uncaught `TypeError`); publication after `as_of_utc` rejected (equality allowed); blank / whitespace / sentinel `source_reference` rejected via `is_blank_or_sentinel` (was `VALID`). Applies to Q `simulate_gbm()`, historical and Monte Carlo VaR/ES with options. Valid outputs and hashes unchanged.
+  - `tests/test_sprint3b4_r12_rate_provenance.py` (28 tests); full suite `563 passed`.
+  - Docs: math spec §7.2, test strategy §6, architect review §11, handoff report.
+- [x] **GATE:** Independent architect approval of Slice 3B.4 (after R12) & authorization for Slice 3B.5 (2026-12-16).
+- [x] **Slice 3B.5 — API & terminal integration** (no migration, no engine change; approved 3B.1–3B.4 modules unchanged, SHA-256 pins pass):
+  - `backend/app/api/v1/quant.py`: 8 read-only GET routes (`rates/resolve`, `options/price-and-greeks`, `options/implied-volatility`, `volatility/historical`, `statistics/series`, `monte-carlo/simulate`, `risk/var-es`, `risk/backtest`), strict Pydantic v2 views, resource limits.
+  - `backend/app/services/quant/facade.py`: point-in-time entitled bar windows, rate resolution without defaults, rolling historical backtest orchestration (no new mathematics).
+  - `core/exceptions.py` `QuantRequestError`; `main.py` `/quant` 422 and generic 500 handlers; `router.py` registration.
+  - Frontend: `/quant` page, `src/components/quant/*` (pricing/IV, volatility, statistics/Hurst, Monte Carlo, VaR/ES + backtest), `src/lib/quantTypes.ts`, `fetchQuant` in `src/lib/api.ts`, nav link.
+  - Tests: `tests/test_sprint3b5_quant_api.py` (66), `frontend/src/__tests__/quant.test.tsx` (12).
+  - Deferred: `chain-analytics`, `iv-surface` (need a forward-reference engine), intraday realized volatility.
+  - Docs: API contracts §4, frontend architecture §3, math spec §9, test strategy §7, architect review §12, traceability, handoff report.
+- [ ] **GATE:** Independent architect review of Slice 3B.5. Sprint 4 not authorized.
 - [x] Live PostgreSQL/TimescaleDB: `uv run alembic current` -> `20261215_0012 (head)` on the local Docker database (`astraquant_timescaledb`, healthy), verified 2026-12-15 via `scripts/verify_and_package.cmd`.
 - [x] Repeatable verification + packaging: `scripts/verify_and_package.cmd` runs docker, uv sync, alembic upgrade/current, pytest, ruff, mypy, frontend typecheck/lint/test/build and the `for Zip.md` architect ZIP, logging to `logs/verify_latest.log`.
 

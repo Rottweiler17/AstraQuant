@@ -6,7 +6,167 @@ This document maintains a structured, copy-paste-ready engineering status report
 
 ---
 
-## Latest Report — Sprint 3B: Slice 3B.4 (Monte Carlo Simulation, VaR / Expected Shortfall, Backtesting)
+## Latest Report — Sprint 3B: Slice 3B.5 (API & Terminal Integration)
+
+```markdown
+# AstraQuant — Sprint 3B Slice 3B.5 Implementation Report
+Date: 2026-12-16 | Phase: Sprint 3B, Slice 3B.5 | Status: STOPPED — AWAITING INDEPENDENT ARCHITECT REVIEW
+Slices 3B.1–3B.4: APPROVED and CLOSED — engine modules and their tests unchanged (SHA-256 pins pass).
+Not implemented (not authorized): Sprint 4, broker / OMS / execution, virtual trading engine, ML / agents, new data providers, migrations.
+
+## 0. Input
+"Sprint 3B.5 Implementation Authorization": expose the approved Slice 3B services through versioned, read-only FastAPI endpoints and integrate them into the Next.js terminal, without changing any approved calculation.
+Decision (user, decision card, 2026-12-16): GET only, keeping the Sprint 1 read-only route invariant (the planning doc proposed POST).
+
+## 1. Changed-file inventory
+New backend:
+- backend/app/api/v1/quant.py: 8 GET routes, frozen Pydantic v2 views (extra="forbid"), resource limits, P/Q and provenance rules.
+- backend/app/services/quant/facade.py: point-in-time entitled bar windows (BarWindow), rate resolution with no default (resolve_rate), rolling historical backtest orchestration. No new mathematics.
+- tests/test_sprint3b5_quant_api.py: 66 tests.
+Modified backend (additive):
+- backend/app/core/exceptions.py: QuantRequestError (422, status INVALID_INPUT).
+- backend/app/main.py: /quant handlers (QuantRequestError → 422; sanitized RequestValidationError → 422; engine ValueError/ValidationError → 422; generic 500 without internals). Non-/quant routes keep FastAPI defaults.
+- backend/app/api/v1/router.py: registers the quant router.
+New frontend:
+- frontend/src/app/quant/page.tsx; frontend/src/lib/quantTypes.ts; frontend/src/components/quant/QuantWorkbench.tsx, QuantCommon.tsx, QuantRateInputs.tsx, QuantPricingPanel.tsx, QuantVolatilityPanel.tsx, QuantStatisticsPanel.tsx, QuantMonteCarloPanel.tsx, QuantRiskPanel.tsx; frontend/src/__tests__/quant.test.tsx (12 tests).
+Modified frontend: frontend/src/lib/api.ts (QuantApiError, buildQuantQuery, fetchQuant + 8 typed fetchers; existing fetchers unchanged); frontend/src/components/AppShell.tsx (nav link "Quant Analytics").
+Docs: SPRINT3B_API_CONTRACTS.md (§4 implemented contracts, §4.3 deviations), FRONTEND_ARCHITECTURE.md (§3), SPRINT3B_MATHEMATICAL_SPECIFICATION.md (§9 integration contract only), SPRINT3B_TEST_STRATEGY.md (§7), SPRINT3B_ARCHITECT_REVIEW.md (§12), REQUIREMENTS_TRACEABILITY_REPORT.md (3B.5 table), IMPLEMENTATION_ROADMAP.md, TASKS.md, README.md, this report, for Zip.md (zip AstraQuant_Sprint3B_Slice5.zip + 16 new required entries).
+Unchanged: every services/quant engine module (pricing, greeks, iv_solver, valuation, rates, volatility, statistics, monte_carlo, risk_metrics), domain/quant.py, domain/analytics.py, domain/risk.py, all earlier tests, migrations (head 20261215_0012).
+
+## 2. Endpoint inventory (GET /api/v1/quant/...; full contracts in SPRINT3B_API_CONTRACTS.md §4)
+| Route | Engine | Key inputs | Response |
+| rates/resolve | RateSelectionService.select | rate_policy, pricing_ts_utc, contract_days, explicit_* (USER_EXPLICIT_CONSTANT only) | status, warnings, rate_provenance |
+| options/price-and-greeks | valuation.value_option | model, contract_type, underlying, strike, pricing/expiry ts, volatility, rate_policy, dividend_yield (BSM) | contract_days, greek_conventions, valuation |
+| options/implied-volatility | iv_solver.implied_volatility | as above + quote_ts_utc (≤ pricing), price_source, bid/ask or ltp or market_price, max_quote_age_seconds | quote age / stale flag, result |
+| volatility/historical | close_to_close_volatility, parkinson_volatility | canonical_symbol, source_id, as_of_utc, timeframe, lookback_bars | data window, close_to_close, parkinson |
+| statistics/series | describe_returns, autocorrelation, stationarity_tests, hurst_exponent (DFA, RS), variance_ratio | data window, bootstrap samples, seed, q | data, caveat DESCRIPTIVE_FEATURE_NOT_SIGNAL, 6 results |
+| monte-carlo/simulate | simulate_gbm (+ risk_neutral_european_value for Q) | measure, kind, s0/sigma with observed ts + source, horizon, as_of, seed, paths, steps; P: drift + source; Q: rate_policy | measure, measure_note, summary (no paths), rate_provenance, valuation |
+| risk/var-es | historical_var_es / parametric_var_es / simulate_gbm(P) + monte_carlo_var_es | data window, method, confidence 0.95/0.99, horizon_calendar_hours, underlying_quantity, option_leg (≤ 10) + IV provenance + rate_policy, MC inputs | data, conventions, result, simulation, option_rates |
+| risk/backtest | historical_var_es per forecast + backtest_var | data window, confidence, horizon, quantity, estimation_window ≤ 1000, max_forecasts ≤ 500 | data, forecast counts/statuses, conventions, result |
+Errors: engine statuses returned verbatim with HTTP 200; 422 INVALID_INPUT envelope for bad/unsupported requests (validation errors sanitized to loc/msg/type); 422 CapabilityError envelope (status UNAVAILABLE) for missing instrument, source, entitlement, data, rate; fixed 500 body for /quant.
+Limits: lookback 5000; legs 10; n_paths × n_steps ≤ 10,000,000 (plus engine MAX_PATHS/MAX_STEPS); repricings ≤ 500,000; backtest forecasts ≤ 500, window ≤ 1000; Hurst bootstrap ≤ 1000.
+Deferred: options/chain-analytics and volatility/iv-surface (need a forward-reference engine: futures matching or put-call parity; not approved); intraday realized volatility; MJD / bootstrap Monte Carlo (never approved engines).
+
+## 3. Frontend inventory
+/quant page (nav "Quant Analytics"): shared data context (instrument, source id, as-of, timeframe) and five panels: Pricing, Greeks & IV; Historical Volatility; Return Statistics & Hurst; Monte Carlo (GBM) Scenarios; VaR/ES & Backtesting.
+- Strict TypeScript, no `any`; response types in quantTypes.ts mirror the OpenAPI schemas (a backend test fails if a field is missing).
+- Nothing is fetched on load; no input holds market data; each panel has idle (empty), loading, success, rejected (INVALID_INPUT with issues), unavailable (UNAVAILABLE, "no value is substituted") and server-error states; engine statuses (VALID / DEGRADED / INSUFFICIENT_SAMPLE / …) shown as badges with warnings and disclosures; null shown as "not computed". A newer request supersedes an older one (no stale results).
+- Provenance: provider, SYNTHETIC badge, observed point-in-time bars, entitlement permitted use, as-of, first/last bar, quality-flagged bars, source reference, calculation and facade versions; rate provenance card.
+- P vs Q badges ("P-MEASURE · REAL-WORLD · RISK SCENARIOS" / "Q-MEASURE · RISK-NEUTRAL · VALUATION ONLY") and "SIMULATED SCENARIOS · NOT A FORECAST" banner.
+- VaR/ES: confidence, calendar horizon and horizon method, scenarios and tail count, CI, ES SE, loss-positive conventions.
+- No charting or other dependency added.
+
+## 4. Test results (actual outputs; PC run in §8)
+- Backend: tests/test_sprint3b5_quant_api.py 66 tests — route inventory and whole-surface read-only check via OpenAPI; 405 on POST/PUT/PATCH/DELETE; regression (API JSON == direct engine call) for price/Greeks, historical vol, Hurst DFA/RS + variance ratio, P simulation, historical VaR/ES; rates (published, before any publication → RATE_BENCHMARK_UNAVAILABLE, 60 days later → RATE_BENCHMARK_STALE, unlicensed FBIL → UNAVAILABLE, sentinel explicit reference → 422); validation (negative, zero, NaN, inf, bad enums, missing rate_policy, BSM without dividend yield); point-in-time (as-of between bars, future as-of, future quote, stale quote); entitlement missing, no data, zero close (DATA_QUALITY_REJECTED), unknown instrument/source, OPTION underlying; status preservation (INSUFFICIENT_SAMPLE, expired, INVALID_INPUT MC); P/Q refusals; limits; backtest prior-data rule; generic 500 without secrets; frontend contract sync.
+- Frontend: quant.test.tsx 12 tests (client GET/query/422 mapping/no body leak; no fetch on load; disabled until inputs; explicit inputs sent; DEGRADED, INSUFFICIENT_SAMPLE, unavailable, rejected; provenance/freshness; P/Q labelling; VaR conventions). Fixtures are controlled test objects.
+- Container run (Linux): pytest 629 passed; ruff check . clean; mypy backend clean (70 files); tsc, eslint, vitest 19 passed, next build OK.
+
+## 5. Security / compliance review
+- Read-only: all 8 routes GET; whole API surface checked GET/HEAD/OPTIONS with no execution fragments; CORS unchanged (GET/HEAD/OPTIONS).
+- No broker, OMS, order, credential, account or execution code; no virtual trading engine; no ML/agents; no new provider or network call; no new dependency (backend or frontend).
+- No internal exception text, DSN or configuration returned (/quant 500 is a fixed body; validation errors drop raw input and context).
+- Compute bounded by the limits in §2; Monte Carlo paths are never returned (store_paths=False).
+
+## 6. Provenance / licensing review
+- Stored bars are computed on only with an APPROVED provider entitlement that permits display (existing require_source_display_entitlement); otherwise 422 UNAVAILABLE.
+- Point-in-time: aware timestamps only; bars ts ≤ as_of in SQL and re-checked; as_of ≤ server time; quotes ≤ pricing time; rates published ≤ pricing time.
+- No substitution: no default rate, benchmark, volatility, drift or price; missing → 422 or engine status; bad bars are rejected, not dropped or repaired.
+- Every response carries provenance (data window, entitlement use, source references, rate provenance, calculation versions). FBIL remains license-gated; no real RBI/FBIL data ingested.
+
+## 7. Approved slices unchanged
+No file under services/quant other than the new facade.py, and none of domain/quant.py, analytics.py, risk.py, changed (LF-normalized comparison with the device copies before commit). The SHA-256 pin test in tests/test_sprint3b4_monte_carlo_risk.py passes; all 563 earlier tests pass unchanged.
+
+## 8. Verification on the developer machine
+scripts\verify_and_package.cmd, logs\verify_latest.log, run 2026-12-16 12:44:51–12:53:20 IST, every step exit code 0.
+- docker compose up -d -> exit 0; docker compose ps -> astraquant_timescaledb Up 13 hours (healthy), 0.0.0.0:5433->5432
+- uv sync -> Resolved 58 packages, Checked 56 packages (no changes)
+- Dev DB: uv run alembic upgrade head -> no pending migrations; uv run alembic current -> 20261215_0012 (head)
+- Fresh disposable TimescaleDB (Docker-assigned 127.0.0.1:49902, removed afterwards; dev DB untouched): current (none) -> upgrade head -> 20261215_0012 (head) -> downgrade 20261208_0011 -> upgrade head -> 20261215_0012 (head); psql: PASS ck_macro_rates_benchmark_id, PASS ck_macro_rates_verified_ref, PASS ck_quant_runs_sha256_len
+- Dev DB re-check -> 20261215_0012 (head) unchanged
+- uv run pytest -q -> 629 passed, 1 warning in 247.68s (0:04:07) (563 previous + 66 new; warning is the pre-existing StarletteDeprecationWarning). Approved-module SHA-256 pins pass.
+- uv run ruff check . -> All checks passed!
+- uv run mypy backend -> Success: no issues found in 70 source files
+- npm run typecheck -> exit 0; npm run lint -> exit 0 (no warnings)
+- npm test -> Test Files 2 passed (2); Tests 19 passed (19) (7 existing + 12 new)
+- npm run build -> Compiled successfully; 9/9 static pages; /quant 10.7 kB (114 kB first load)
+- Architect ZIP -> D:\Trading\AstraQuant_Sprint3B_Slice5.zip, TOTAL_ENTRIES 174, FORBIDDEN_ENTRIES: 0 (rebuilt by scripts\package_only.cmd after this report was written: 174 entries, 0 forbidden)
+- Not run: nothing skipped. `ruff format --check` is not part of the project's verification script and was not run on the whole repo (new Python files were formatted individually).
+
+## 9. Observations for review (documented, not changed)
+- O1: tests/test_virtual_only_isolation.py::test_fastapi_exposes_zero_execution_routes is vacuous under the locked FastAPI 0.165.2 (app.routes no longer lists APIRoute objects, so it checks nothing). 3B.5 adds a non-vacuous OpenAPI-based whole-surface check; fixing the Sprint 1 test needs authorization.
+- O2: RateSelectionService accepts a blank or sentinel explicit_reference for USER_EXPLICIT_CONSTANT. The API rejects it; the engine is unchanged.
+- Facade decisions for review: no published rate → RATE_BENCHMARK_UNAVAILABLE (the service would report ENTITLEMENT_REQUIRED first); more than one source for a benchmark → RATE_SOURCE_AMBIGUOUS.
+
+## 10. Limitations and deferred work
+- chain-analytics, iv-surface (forward reference), intraday realized vol, MJD/bootstrap MC: deferred.
+- Inputs are query parameters (GET); option legs use a compact "CE|PE,strike,expiry,qty,iv" string.
+- The terminal has no instrument/source pickers (ids are typed); no charts (tables only).
+- Synthetic seed data in the dev DB is too short for most analytics (INSUFFICIENT_SAMPLE is expected until real, entitled history is loaded).
+- No authentication layer exists in the project yet (same as earlier read-only routes); none added.
+
+## 11. Requested Next Step
+Independent architect review of Slice 3B.5. STOP: Sprint 4 not authorized.
+```
+
+---
+
+## Archive — Sprint 3B Slice 3B.4 Correction R12 Report (APPROVED and CLOSED)
+
+```markdown
+# AstraQuant — Sprint 3B Slice 3B.4 Correction Report (R12)
+Date: 2026-12-16 | Phase: Sprint 3B, Slice 3B.4 correction R12 | Status: STOPPED — AWAITING INDEPENDENT ARCHITECT REVIEW
+Slices 3B.1–3B.3: APPROVED and CLOSED — byte-identical (SHA-256 pins pass). Rest of Slice 3B.4 unchanged.
+Not implemented (not authorized): Slice 3B.5, API routes, frontend, migrations, broker execution, ML / agents.
+
+## 0. Input
+R12 — monte_carlo.rate_problem() did not validate (1) timezone awareness of RateProvenance.publication_ts_utc, (2) blank or sentinel RateProvenance.source_reference.
+
+## 1. Defect reproduced on the delivered 3B.4 code before fixing
+- Q simulate_gbm() with a naive publication_ts_utc -> uncaught TypeError: can't compare offset-naive and offset-aware datetimes.
+- Q simulate_gbm() with source_reference="UNKNOWN" -> VALID.
+- The new R12 test file on the old code: 15 failed, 13 passed (5 invalid cases x 3 paths).
+
+## 2. Correction (backend/app/services/quant/monte_carlo.py, rate_problem() only)
+Order of checks (as_of_utc is already required aware by every caller):
+1. rate_cc finite (unchanged).
+2. publication_ts_utc not None -> must be a timezone-aware datetime BEFORE any comparison, else INVALID_INPUT "rate.publication_ts_utc must be timezone-aware (got naive or non-datetime ...)".
+3. publication_ts_utc > as_of_utc -> INVALID_INPUT "FUTURE_DATED_INPUT: rate published at ... after as_of_utc=..." (unchanged rule); equality permitted.
+4. source_reference not a string, blank, whitespace-only or sentinel (UNKNOWN, N/A, NONE; case/whitespace-insensitive) via the existing domain.quant.is_blank_or_sentinel -> INVALID_INPUT "rate.source_reference must be a real source reference (got ...)".
+rate_problem() is shared by Q simulate_gbm() and the option validation of historical_var_es() and monte_carlo_var_es() (reason prefixed "option <position_id>: "), so all three paths are covered. No exception escapes. Valid outputs and inputs_sha256 unchanged (pinned).
+
+## 3. Files changed
+- backend/app/services/quant/monte_carlo.py (rate_problem() + docstring)
+- tests/test_sprint3b4_r12_rate_provenance.py (new, 28 tests)
+- docs/SPRINT3B_MATHEMATICAL_SPECIFICATION.md (§7.1 bullet, new §7.2, status), docs/SPRINT3B_TEST_STRATEGY.md (§6, status), docs/SPRINT3B_ARCHITECT_REVIEW.md (§11), docs/ARCHITECT_HANDOFF_REPORT.md (this report; 3B.4 report archived), TASKS.md, README.md and docs/SPRINT3B_IMPLEMENTATION_PLAN.md (status lines), for Zip.md (zip AstraQuant_Sprint3B_Slice4_R12.zip; new test file required).
+- Unchanged: risk_metrics.py, domain/risk.py, tests/test_sprint3b4_monte_carlo_risk.py (110 tests), every 3B.1–3B.3 module and test, migrations, API, frontend.
+
+## 4. Tests added (each case through Q simulate_gbm(), historical VaR/ES with an option, Monte Carlo VaR/ES with an option)
+Naive publication -> INVALID_INPUT; aware future publication (as_of + 1 s) -> INVALID_INPUT; publication exactly at as_of -> VALID; historical publication -> VALID; empty source -> INVALID_INPUT; whitespace-only source -> INVALID_INPUT; sentinel sources "UNKNOWN" and " n/a " -> INVALID_INPUT; valid non-sentinel source -> VALID. Plus a regression pin: Q simulation hash 47c97c7c…3bca and mean 24857.102544865968; historical hash 83586777…e6e6, VaR 15534.504994721634, ES 19341.440975810357; MC hash 7090dc54…678a, VaR 16495.34534309325, ES 21442.031779712364 — all equal to the pre-R12 code.
+
+## 5. Verification on the developer machine
+scripts\verify_and_package.cmd, logs\verify_latest.log, run 2026-12-16 10:51–10:55 IST, every step exit code 0.
+- docker compose up -d -> exit 0; docker compose ps -> astraquant_timescaledb Up (healthy), 0.0.0.0:5433->5432
+- uv sync -> Checked 56 packages (no changes)
+- Dev DB: uv run alembic upgrade head -> no pending migrations; uv run alembic current -> 20261215_0012 (head)
+- Fresh disposable TimescaleDB (astraquant_migration_test, Docker-assigned 127.0.0.1:54360, removed afterwards; dev DB untouched): current (none) -> upgrade head base→0001…0011→0012 -> current 20261215_0012 (head) -> downgrade to 20261208_0011 -> upgrade head -> 20261215_0012 (head); psql: PASS ck_macro_rates_benchmark_id, PASS ck_macro_rates_verified_ref, PASS ck_quant_runs_sha256_len
+- Dev DB re-check -> 20261215_0012 (head) unchanged
+- uv run pytest -q -> 563 passed, 1 warning in 66.74s (0:01:06) (535 previous + 28 R12; warning is the pre-existing StarletteDeprecationWarning). Approved-module SHA-256 pins pass.
+- uv run ruff check . -> All checks passed!
+- uv run mypy backend -> Success: no issues found in 68 source files
+- npm run typecheck -> exit 0; npm run lint -> exit 0; npm test -> 1 file, 7 tests passed; npm run build -> 8/8 static pages (frontend unchanged; run as part of the full script)
+- Architect ZIP -> D:\Trading\AstraQuant_Sprint3B_Slice4_R12.zip, TOTAL_ENTRIES 160, FORBIDDEN_ENTRIES: 0 (rebuilt by scripts\package_only.cmd after this report was written)
+- Not run: nothing skipped. `ruff format --check` is not part of the project's verification script and was not run.
+
+## 6. Requested Next Step
+Independent architect review of Slice 3B.4 after R12. STOP: Slice 3B.5 not authorized.
+```
+
+---
+
+## Archive — Sprint 3B Slice 3B.4 Implementation Report (reviewed: correction R12 requested)
+
+<details>
+<summary>2026-12-15 — Slice 3B.4 Implementation Report</summary>
 
 ```markdown
 # AstraQuant — Sprint 3B Slice 3B.4 Implementation Report
@@ -54,6 +214,8 @@ scripts\verify_and_package.cmd, logs\verify_latest.log, run 2026-12-16 00:11–0
 ## 7. Requested Next Step
 Independent architect review of Slice 3B.4 and of decisions (a)–(h). STOP: Slice 3B.5 (API routes, frontend) not authorized.
 ```
+
+</details>
 
 ---
 

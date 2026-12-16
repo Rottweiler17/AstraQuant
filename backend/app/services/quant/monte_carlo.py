@@ -87,13 +87,28 @@ def market_input_problem(name: str, item: MarketInput, as_of_utc: datetime) -> s
 
 
 def rate_problem(rate: RateProvenance, as_of_utc: datetime) -> str | None:
+    """Point-in-time + provenance check for a rate (R12). ``as_of_utc`` must already be aware.
+
+    Order: finite rate; ``publication_ts_utc`` (when present) timezone-aware BEFORE any
+    comparison; not after ``as_of_utc`` (equality allowed); real ``source_reference``.
+    """
     if not finite(rate.rate_cc):
         return "rate.rate_cc must be finite"
-    if rate.publication_ts_utc is not None and rate.publication_ts_utc > as_of_utc:
-        return (
-            f"FUTURE_DATED_INPUT: rate published at {rate.publication_ts_utc.isoformat()} after "
-            f"as_of_utc={as_of_utc.isoformat()}"
-        )
+    published = rate.publication_ts_utc
+    if published is not None:
+        if not is_aware(published):
+            return (
+                f"rate.publication_ts_utc must be timezone-aware (got naive or non-datetime "
+                f"{published!r})"
+            )
+        if published > as_of_utc:
+            return (
+                f"FUTURE_DATED_INPUT: rate published at {published.isoformat()} after "
+                f"as_of_utc={as_of_utc.isoformat()}"
+            )
+    source = rate.source_reference
+    if not isinstance(source, str) or is_blank_or_sentinel(source):
+        return f"rate.source_reference must be a real source reference (got {source!r})"
     return None
 
 

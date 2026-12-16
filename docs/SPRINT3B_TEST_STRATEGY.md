@@ -1,6 +1,6 @@
 # AstraQuant — Sprint 3B Verification & Test Strategy (`PROPOSED`)
 
-**Document Status:** Sprint 3B Planning Deliverable. Rows for rates, pricing, Greeks and IV are implemented and approved (Slices 3B.1/3B.2, closed 2026-12-15). Rows for volatility and statistics are implemented in Slice 3B.3 (see §3) with corrections R8–R11 (§4), approved and closed 2026-12-15. Monte Carlo and VaR/ES rows are implemented in Slice 3B.4 (see §5), awaiting independent review.  
+**Document Status:** Sprint 3B Planning Deliverable. Rows for rates, pricing, Greeks and IV are implemented and approved (Slices 3B.1/3B.2, closed 2026-12-15). Rows for volatility and statistics are implemented in Slice 3B.3 (see §3) with corrections R8–R11 (§4), approved and closed 2026-12-15. Monte Carlo and VaR/ES rows are implemented in Slice 3B.4 (see §5) with correction R12 (§6), approved. Slice 3B.5 API and terminal integration tests are in §7, awaiting independent review.  
 **Rule:** Every mathematical and statistical function must be verified deterministically in `tests/` with explicit reference checks, edge cases, finite-difference checks, and fail-closed tests before any Sprint 3B implementation is signed off.
 
 ---
@@ -121,3 +121,46 @@ All earlier tests are unchanged. Full suite: 535 tests (425 + 110). Synthetic da
 | Backtesting | 250 days, 5 exceptions (one cluster) vs hand-computed Kupiec, Christoffersen and CC; zero exceptions; 50 / 150 obs; look-ahead forecast; realized after `as_of`; unordered | exact LR and p-values, transition counts (240, 4, 4, 1); finite LR; `INSUFFICIENT_SAMPLE` / `DEGRADED`; `INVALID_INPUT` |
 | Purity / preservation | AST imports of the 3 new modules; SHA-256 (LF-normalized) of 10 approved 3B.1–3B.3 modules | no FastAPI/SQLAlchemy/HTTP/broker imports; hashes unchanged |
 
+## 6. Slice 3B.4 Correction R12 (`tests/test_sprint3b4_r12_rate_provenance.py`, 28 tests incl. parametrized cases)
+
+The 110 tests in `tests/test_sprint3b4_monte_carlo_risk.py` and all earlier tests are unchanged. Full suite: 563 tests (535 + 28). Each of 9 rate cases is run through three paths: Q-measure `simulate_gbm()`, `historical_var_es()` with an option position and `monte_carlo_var_es()` with an option position (27 tests), plus one regression pin.
+
+| Case | Rate provenance | Expected (all three paths) |
+| :--- | :--- | :--- |
+| Naive publication | `publication_ts_utc` without tzinfo | `INVALID_INPUT` "publication_ts_utc must be timezone-aware" — no `TypeError` (pre-R12: `TypeError`) |
+| Aware future publication | `as_of_utc + 1 s` | `INVALID_INPUT` `FUTURE_DATED_INPUT: rate published` |
+| Publication = `as_of_utc` | aware, equal | `VALID` |
+| Historical publication | aware, 2026-12-09 12:30 UTC | `VALID` |
+| Empty source | `""` | `INVALID_INPUT` "rate.source_reference must be a real source reference" (pre-R12: `VALID`) |
+| Whitespace source | `"   "` | `INVALID_INPUT` (pre-R12: `VALID`) |
+| Sentinel source | `"UNKNOWN"`, `" n/a "` | `INVALID_INPUT` (pre-R12: `VALID`) |
+| Valid source | non-sentinel reference | `VALID` |
+| Regression | valid Q simulation, historical and MC VaR/ES with an option | `inputs_sha256`, mean terminal, VaR and ES equal the values computed on the pre-R12 code (exact) |
+
+Invalid VaR/ES results carry no VaR/ES and a reason prefixed `option opt1: `. On the pre-R12 code the new file gives 15 failed, 13 passed (5 invalid cases × 3 paths).
+
+
+## 7. Slice 3B.5 API & Terminal Integration
+
+### 7.1 Backend (`tests/test_sprint3b5_quant_api.py`, 66 tests incl. parametrized cases)
+
+Fixture: SQLite migrated to head (`20261215_0012`), synthetic sources with an APPROVED display entitlement, 620 seeded daily GBM bars for an INDEX, a FUTURE and an OPTION-class instrument, an un-entitled source, a source with one zero close, and simulated VERIFIED RBI T-bill rows (labelled TEST_ONLY) published weekly.
+
+| Area | Cases | Expected |
+| :--- | :--- | :--- |
+| Route inventory / read-only | the 8 `/quant` paths via OpenAPI; whole API surface; POST/PUT/PATCH/DELETE | GET only; no forbidden execution fragments; 405 |
+| Regression (no API math) | price-and-greeks, historical vol, statistics (Hurst DFA/RS, VR), P simulation, historical VaR/ES | response JSON equals the direct engine call on the same inputs (exact) |
+| Rates | published RBI rate; pricing before any publication; 60 days after last publication; unlicensed FBIL; explicit params with a published policy; blank / sentinel explicit reference; naive timestamp | VALID provenance with source reference; `RATE_BENCHMARK_UNAVAILABLE`; `RATE_BENCHMARK_STALE`; `UNAVAILABLE`; `INVALID_INPUT` |
+| Validation | negative/zero/NaN/inf numbers, bad enums, missing `rate_policy`, BSM without dividend yield | 422 `INVALID_INPUT`, errors sanitized to `loc`/`msg`/`type` |
+| Point-in-time | as-of on a bar and between bars; as-of after server time; IV quote after pricing time; stale quote | last bar ≤ as-of; `FUTURE_DATED_INPUT`; stale flagged, IV not VALID |
+| Data availability / entitlement | no bars before as-of; source without entitlement; zero close in window; unknown instrument / source; option-class underlying | `DATA_UNAVAILABLE`; `ENTITLEMENT_NOT_REGISTERED`; `DATA_QUALITY_REJECTED`; `INSTRUMENT_NOT_FOUND` / `DATA_SOURCE_NOT_FOUND`; `UNSUPPORTED_UNDERLYING` |
+| Status preservation | 10-bar volatility, 40-bar VaR, expired option, sentinel / future-dated MC inputs | HTTP 200 with `INSUFFICIENT_SAMPLE` / non-VALID / `INVALID_INPUT` status and null values |
+| P / Q | P with `rate_policy`; Q without; Q with explicit rate and option | `UNSUPPORTED_ASSUMPTION`; `INVALID_INPUT`; Q result with rate provenance and valuation |
+| Limits | lookback 5001; paths×steps; paths above engine max; 11 legs; backtest forecasts 501, window 1001; bootstrap 5 / 5000; confidence 0.90 | 422 (`RESOURCE_LIMIT_EXCEEDED` / `INVALID_INPUT`) |
+| Backtest | 250 forecasts | last forecast before as-of; counts consistent; exceptions within range |
+| Disclosure | injected internal exception with a DSN in its text | 500 with fixed body; no secret text |
+| Frontend contract sync | every field of every `/quant` response schema | declared in `frontend/src/lib/quantTypes.ts` |
+
+### 7.2 Frontend (`frontend/src/__tests__/quant.test.tsx`, 12 tests)
+
+API client (GET only, query building that omits empty values, 422 envelope → typed `QuantApiError` kinds, server bodies not shown); workbench fetches nothing on load and shows empty states; buttons disabled until required inputs; explicit inputs sent; DEGRADED, INSUFFICIENT_SAMPLE, unavailable and rejected states; provenance and freshness shown; `null` shown as "not computed"; P vs Q badges and "not a forecast" banner; VaR/ES confidence, horizon and sample size. Fixtures are controlled test objects; components contain no data.

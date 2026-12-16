@@ -161,3 +161,34 @@ Decision points for the independent reviewer: (a) `USER_EXPLICIT_CONSTANT` carri
 
 **Preservation:** a test pins the LF-normalized SHA-256 of `pricing.py`, `greeks.py`, `iv_solver.py`, `valuation.py`, `rates.py`, `volatility.py`, `statistics.py`, `services/quant/__init__.py`, `domain/quant.py`, `domain/analytics.py`. Migration head stays `20261215_0012`.
 
+---
+
+## 11. Independent Review Correction R12 — Rate Provenance Validation (2026-12-16)
+
+**Defect (reproduced on the delivered 3B.4 code):** `monte_carlo.rate_problem()` compared `RateProvenance.publication_ts_utc` with `as_of_utc` without checking timezone awareness (a naive timestamp raised `TypeError: can't compare offset-naive and offset-aware datetimes` out of Q `simulate_gbm()`), and did not check `source_reference` (a Q simulation with `source_reference="UNKNOWN"` returned `VALID`).
+
+**Correction:** `rate_problem()` now checks, before any comparison, that a non-`None` `publication_ts_utc` is timezone-aware; rejects publication after `as_of_utc` (equality allowed); and rejects a non-string, blank, whitespace-only or sentinel `source_reference` via the existing `domain.quant.is_blank_or_sentinel`. All failures are `INVALID_INPUT` with a named reason; the fix covers Q simulation and both VaR/ES paths with options because they share this helper. Math spec §7.2.
+
+**Scope:** `backend/app/services/quant/monte_carlo.py` (`rate_problem()` only), new `tests/test_sprint3b4_r12_rate_provenance.py` (28 tests), docs. No other code changed; `risk_metrics.py`, `domain/risk.py` and the 110 existing 3B.4 tests are unchanged; approved 3B.1–3B.3 modules remain byte-identical (SHA-256 pins pass); no migration, API route or frontend change.
+
+
+
+---
+
+## 12. Slice 3B.5 — API & Terminal Integration (2026-12-16, awaiting independent review)
+
+**Delivered:** eight read-only `GET /api/v1/quant/*` routes (`backend/app/api/v1/quant.py`), a thin data/rate facade (`backend/app/services/quant/facade.py`), `QuantRequestError` and `/quant` error handlers, and the `/quant` terminal view with five panels. Contracts in `SPRINT3B_API_CONTRACTS.md` §4; deviations in §4.3.
+
+**Implementer decisions for review:**
+1. **GET instead of the proposed POST** (Sprint 1 read-only invariant and CORS policy). A decision card was put to the user; GET was implemented as the recommended option.
+2. **`chain-analytics` and `iv-surface` deferred:** they need a forward-reference service (futures matching or put-call parity) that no approved slice provides.
+3. **Explicit-constant rate references are required at the API** (`USER_EXPLICIT_CONSTANT` with a blank or sentinel `explicit_reference` → 422).
+4. **No published rate at pricing time → `RATE_BENCHMARK_UNAVAILABLE`** from the facade (the approved service, given no observations and no entitlement, reports `ENTITLEMENT_REQUIRED` first).
+5. **Display entitlement gates computation** on stored bars (existing `require_source_display_entitlement`).
+6. **Bars with non-finite or non-positive OHLC in the window are rejected (`DATA_QUALITY_REJECTED`)**, not dropped.
+
+**Observations on approved code (documented, not changed):**
+- **O1 — Sprint 1 route invariant is vacuous under the locked FastAPI 0.165.2.** `tests/test_virtual_only_isolation.py::test_fastapi_exposes_zero_execution_routes` iterates `app.routes` for `APIRoute` objects; FastAPI 0.165 nests included routers, so the list is empty and the test passes without checking any route. 3B.5 adds a non-vacuous OpenAPI-based check of the whole API surface (`test_whole_api_surface_is_read_only`, ≥ 20 paths, all GET). The Sprint 1 test was not edited; correcting it needs architect authorization.
+- **O2 — `RateSelectionService` accepts a blank or sentinel `explicit_reference`** for `USER_EXPLICIT_CONSTANT` (blank becomes the label `USER_EXPLICIT_CONSTANT`; `"UNKNOWN"` is kept). Not a calculation defect; the API blocks it (decision 3). Engine unchanged.
+
+**Preservation:** no change to any 3B.1–3B.4 engine module or test; SHA-256 pins pass; no migration (head `20261215_0012`).

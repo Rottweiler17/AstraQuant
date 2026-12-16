@@ -5,7 +5,7 @@
 - **Sprint 1:** Approved.
 - **Sprint 2:** Approved.
 - **Sprint 3A:** Approved.
-- **Sprint 3B:** Planning completed; Slices 3B.1/3B.2 implemented with Independent Review Round 1 corrections; awaiting independent approval. Slices 3B.3–3B.5 not authorized.
+- **Sprint 3B:** Slices 3B.1–3B.4 implemented and approved (3B.4 after correction R12). Slice 3B.5 (read-only `/api/v1/quant` endpoints and the `/quant` terminal view) implemented, awaiting independent review. Sprint 4 not authorized.
 - **Sprint 4+:** Not authorized.
 
 **Authoritative Architecture:** [MASTER_ARCHITECTURE.md](MASTER_ARCHITECTURE.md)  

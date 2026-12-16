@@ -1,6 +1,6 @@
 # AstraQuant — Sprint 3B Mathematical Specification
 
-**Document Status:** Sprint 3B Planning Deliverable — planning completed; Slices 3B.1/3B.2 implemented and awaiting independent architect approval (see `docs/SPRINT3B_ARCHITECT_REVIEW.md`). Implemented deviations: IV solver uses `xtol=1e-14`, `rtol=4·eps` and residual ≤ `max(1e-6, 1e-12·max(F,K))` INR (PR1); non-identifiable prices return `OUT_OF_BOUNDS` (PR2); dust clamp `64·eps·max(F,K)` (PR3); BSM requires explicit `dividend_yield` (IR3); results on UNVERIFIED or term-proxy rates are `DEGRADED` with explicit warnings (IR1, R6). Slices 3B.1/3B.2 and 3B.3 (volatility §5, statistics §6, with corrections R8–R11 in §5.2, §5.3, §6.2) APPROVED and CLOSED (2026-12-15). Slice 3B.4 (Monte Carlo §7, VaR/ES §8) implemented — see §7.1 and §8.1 — **awaiting independent architect review**; Slice 3B.5 not authorized.  
+**Document Status:** Sprint 3B Planning Deliverable — planning completed; Slice 3B.5 integration contract in §9 (no new mathematics); Slices 3B.1/3B.2 implemented and awaiting independent architect approval (see `docs/SPRINT3B_ARCHITECT_REVIEW.md`). Implemented deviations: IV solver uses `xtol=1e-14`, `rtol=4·eps` and residual ≤ `max(1e-6, 1e-12·max(F,K))` INR (PR1); non-identifiable prices return `OUT_OF_BOUNDS` (PR2); dust clamp `64·eps·max(F,K)` (PR3); BSM requires explicit `dividend_yield` (IR3); results on UNVERIFIED or term-proxy rates are `DEGRADED` with explicit warnings (IR1, R6). Slices 3B.1/3B.2 and 3B.3 (volatility §5, statistics §6, with corrections R8–R11 in §5.2, §5.3, §6.2) APPROVED and CLOSED (2026-12-15). Slice 3B.4 (Monte Carlo §7, VaR/ES §8) implemented — see §7.1 and §8.1 — with independent-review correction R12 (§7.2), **awaiting independent architect review**; Slice 3B.5 not authorized.  
 **Authoritative References:** `docs/RESEARCH_METHODOLOGY.md`, `docs/SPRINT3B_REFERENCE_RATE_RESEARCH.md`  
 **Scope:** Exact Formulas, Conventions, Domains, Numerical Methods, Edge Cases & Tolerances for All 8 Sprint 3B Capabilities (`calculation_version = "S3B_PLAN_V1"`)  
 
@@ -208,13 +208,23 @@ Authorized scope: GBM only (items 1–4 of the 3B.4 authorization). MJD and the 
 - **Measures are explicit and never mixed** (`ProbabilityMeasure`):
   - **P (real world, for risk):** $m = \mu$ is an explicit caller assumption (`real_world_drift`, finite) with a non-blank, non-sentinel `drift_source`. Supplying a rate or carry under P → `UNSUPPORTED_ASSUMPTION` (a risk-free rate is never used as a real-world drift). Disclosure `P_MEASURE_DRIFT_IS_A_CALLER_ASSUMPTION_NOT_AN_ESTIMATE`.
   - **Q (risk neutral, for valuation only):** `SPOT`: $m = r - q$ with explicit `carry_yield` $q$ (required; `0.0` allowed). `FUTURES`: $m = 0$ (carry must be `None`). $r$ = `RateProvenance.rate_cc` (no raw rates); `rate.contract_days` must equal $\lceil 365T \rceil$ (`RATE_CONTRACT_DAYS_MISMATCH`); `time_basis` must be `ACT/365F`; rate quality warnings make the result `DEGRADED`; `discount_factor = exp(−rT)`. Supplying `real_world_drift`/`drift_source` under Q → `UNSUPPORTED_ASSUMPTION`. Disclosure `Q_MEASURE_PATHS_ARE_FOR_VALUATION_ONLY_NOT_RISK`.
-- **Point-in-time:** `as_of_utc` aware; `s0` and `sigma` are `MarketInput(value, observed_ts_utc, source_reference)` and must be observed at or before `as_of_utc` (`FUTURE_DATED_INPUT`, equality allowed); rate `publication_ts_utc ≤ as_of_utc`; sources must be real references (no blank/sentinel).
+- **Point-in-time:** `as_of_utc` aware; `s0` and `sigma` are `MarketInput(value, observed_ts_utc, source_reference)` and must be observed at or before `as_of_utc` (`FUTURE_DATED_INPUT`, equality allowed); rate `publication_ts_utc` timezone-aware and `≤ as_of_utc`, rate `source_reference` real (R12, §7.2); sources must be real references (no blank/sentinel).
 - **Limits (fail closed, `INVALID_INPUT`):** `seed` non-negative int (unseeded refused); `2 ≤ n_paths ≤ 200 000`; `1 ≤ n_steps ≤ 2 520`; `horizon_years` finite > 0; `s0 > 0`; `sigma ≥ 0` finite; `store_paths` only if `n_paths·(n_steps+1)·8 B ≤ 512 MiB`; antithetic requires even `n_paths`. Only terminal levels, running maximum and maximum drawdown are kept unless `store_paths=True`.
 - **Antithetic variates:** first half $Z$, second half $-Z$ at every step; SE is computed on pair averages (`ANTITHETIC_VARIATES_PATHS_ARE_PAIRED_NOT_INDEPENDENT`).
 - **Diagnostics:** mean, sample std, SE, 95 % normal CI, analytic $E[S_T] = S_0 e^{mT}$ with z-score (`|z| > 3.2905` → `MC_MEAN_OUTSIDE_ANALYTIC_CI`, `DEGRADED`), terminal quantiles 1/5/50/95/99 %, max-drawdown quantiles 50/95/99 % ($\text{DD} = \max_k (1 - S_k / \max_{j\le k} S_j)$, $S_0$ included), convergence table at $n/8, n/4, n/2, n$.
 - **Not a forecast:** `SimulationSummary.is_simulation: Literal[True]`, `is_forecast: Literal[False]` (setting `True` is a validation error) and disclosure `SIMULATED_SCENARIO_NOT_FORECAST` on every simulation, valuation and MC risk result.
 - **Q valuation:** `risk_neutral_european_value(sim, CE|PE, K)` = $e^{-rT}\,\overline{\text{payoff}(S_T)}$ with SE/CI; refuses P scenarios (`UNSUPPORTED_ASSUMPTION`). Verified against the approved `black76_price` / `bsm_price` within 3.5 SE.
 - **Provenance (`RiskProvenance`, `S3B_RISK_V1`):** estimator, every parameter (incl. measure, drift, drift source, rate, carry, seed, observed timestamps), `inputs_sha256` (canonical JSON, floats by `repr`), `rng_algorithm = "numpy.random.Generator(PCG64)"`, `seed`, `software_versions` {python, numpy, scipy} (recorded, deliberately not hashed), `source_references`, `n_input`, `n_used`.
+
+
+### 7.2 Independent Review Correction R12 (`monte_carlo.py` `rate_problem()`, 2026-12-16) — rate provenance validation
+
+`rate_problem(rate, as_of_utc)` is the single rate check used by Q-measure `simulate_gbm()` and by the option-position validation of `historical_var_es()` and `monte_carlo_var_es()`. In order, with `as_of_utc` already required aware:
+1. `rate.rate_cc` finite.
+2. If `publication_ts_utc` is not `None`, it must be a timezone-aware `datetime` **before any comparison** (a naive value previously raised an uncaught `TypeError`) → otherwise `INVALID_INPUT` "rate.publication_ts_utc must be timezone-aware".
+3. `publication_ts_utc > as_of_utc` → `INVALID_INPUT` `FUTURE_DATED_INPUT: rate published at …`; equality is permitted; `None` is not checked here (approved `RateProvenance` from `USER_EXPLICIT_CONSTANT` carries no publication time and is already `DEGRADED`).
+4. `source_reference` must be a string that is not blank, whitespace-only or a sentinel (`UNKNOWN`, `N/A`, `NONE`, case/whitespace-insensitive) per the existing `domain.quant.is_blank_or_sentinel` convention → otherwise `INVALID_INPUT` "rate.source_reference must be a real source reference" (previously `VALID`).
+In VaR/ES the reason is prefixed `option <position_id>: `. No exception escapes; valid inputs keep identical outputs and `inputs_sha256` (regression-pinned).
 
 ---
 
@@ -247,3 +257,14 @@ Authorized scope: GBM only (items 1–4 of the 3B.4 authorization). MJD and the 
 - **Backtesting (`backtest_var`):** exception iff $-\text{PnL}_{realized} > \text{VaR}_{forecast}$. Requires `forecast_ts_utc < realized_ts_utc` (`LOOK_AHEAD` otherwise), realized timestamps strictly increasing and `≤ as_of_utc`. Kupiec POF $LR = -2[\ell(p) - \ell(\hat\pi)]$ ~ $\chi^2_1$; Christoffersen independence on transitions $n_{00}, n_{01}, n_{10}, n_{11}$ ~ $\chi^2_1$; conditional coverage $LR_{cc} = LR_{pof} + LR_{ind}$ ~ $\chi^2_2$; `xlogy` keeps zero-exception cases finite. $n < 100$ → `INSUFFICIENT_SAMPLE`; $n < 250$ → `DEGRADED` `BELOW_RECOMMENDED_SAMPLE`.
 - **Every result** carries `RiskProvenance` (parameters, data hash over returns/positions/rate provenances, software versions, sources, RNG/seed where applicable).
 
+
+
+---
+
+## 9. Slice 3B.5 Integration Contract (no new mathematics)
+
+The `/api/v1/quant` endpoints (API contracts §4) call the approved functions of §2–§8 unchanged. The only integration rules added are:
+- **Return series for VaR/ES and statistics** come from committed bars at or before `as_of_utc`: statistics use log returns of consecutive closes; VaR/ES use the engine's `ReturnObservation` (simple return of consecutive closes, stamped at the later bar); the underlying `S_0` is the last close at or before `as_of_utc`.
+- **Annualization defaults exist only for daily bars** (`252`, `TRADING_252`, maximum gap 5 calendar days); other timeframes must state them.
+- **Rolling backtest:** forecast *k* is the approved one-period historical VaR on the `estimation_window` returns ending at bar *k* with `as_of = ts_k`; the realized PnL is `q·(C_{k+1} − C_k)`; only `VALID`/`DEGRADED` forecasts enter `backtest_var`.
+- **Option legs in VaR/ES** use Black-76 for `FUTURE` underlyings and BSM (explicit dividend yield) for `INDEX`/`EQUITY`; each leg's rate is resolved for its own `contract_days` (§7.1 rule unchanged).

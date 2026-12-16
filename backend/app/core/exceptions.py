@@ -43,3 +43,23 @@ class VirtualExecutionProhibitedError(Exception):
 
 class ImmutableBatchConflictError(ValueError):
     """Raised when an ingestion batch retry has conflicting content for an immutable batch_id."""
+
+
+class QuantRequestError(Exception):
+    """Invalid or unsupported quant API request (HTTP 422, status ``INVALID_INPUT``)."""
+
+    def __init__(
+        self, message: str, *, code: str = "INVALID_INPUT", details: dict[str, Any] | None = None
+    ) -> None:
+        super().__init__(message)
+        self.message = message
+        self.code = code
+        self.details = details or {}
+
+    def to_payload(self) -> dict[str, Any]:
+        return {
+            "error": self.code,
+            "message": self.message,
+            "status": "INVALID_INPUT",
+            "details": self.details,
+        }

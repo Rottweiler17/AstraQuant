@@ -6,7 +6,7 @@ Run the following PowerShell script from the repository root (`D:\Trading\AstraQ
 $ErrorActionPreference = "Stop"
 
 $sourceRoot = (Resolve-Path "D:\Trading\AstraQuant").Path
-$destZip    = "D:\Trading\AstraQuant_Sprint3B_Slice4.zip"
+$destZip    = "D:\Trading\AstraQuant_Sprint3B_Slice5.zip"
 $destZipFull = [System.IO.Path]::GetFullPath($destZip)
 
 # Directories excluded at ANY depth (never descended into)
@@ -208,7 +208,22 @@ try {
         "backend/app/domain/risk.py",
         "backend/app/services/quant/monte_carlo.py",
         "backend/app/services/quant/risk_metrics.py",
-        "tests/test_sprint3b4_monte_carlo_risk.py"
+        "tests/test_sprint3b4_monte_carlo_risk.py",
+        "tests/test_sprint3b4_r12_rate_provenance.py",
+        "backend/app/api/v1/quant.py",
+        "backend/app/services/quant/facade.py",
+        "tests/test_sprint3b5_quant_api.py",
+        "frontend/src/app/quant/page.tsx",
+        "frontend/src/lib/quantTypes.ts",
+        "frontend/src/components/quant/QuantCommon.tsx",
+        "frontend/src/components/quant/QuantRateInputs.tsx",
+        "frontend/src/components/quant/QuantWorkbench.tsx",
+        "frontend/src/components/quant/QuantPricingPanel.tsx",
+        "frontend/src/components/quant/QuantVolatilityPanel.tsx",
+        "frontend/src/components/quant/QuantStatisticsPanel.tsx",
+        "frontend/src/components/quant/QuantMonteCarloPanel.tsx",
+        "frontend/src/components/quant/QuantRiskPanel.tsx",
+        "frontend/src/__tests__/quant.test.tsx"
     )
     foreach ($req in $required) {
         if ($entries -notcontains $req) {

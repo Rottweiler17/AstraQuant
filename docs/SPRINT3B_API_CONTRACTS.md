@@ -1,6 +1,6 @@
-# AstraQuant — Sprint 3B API & Pydantic Contracts (`PROPOSED`)
+# AstraQuant — Sprint 3B API & Pydantic Contracts (§4 IMPLEMENTED in Slice 3B.5)
 
-**Document Status:** Sprint 3B Planning Deliverable. Domain contracts are **implemented** in `backend/app/domain/quant.py` (Slices 3B.1/3B.2, awaiting independent approval). The `/api/v1/quant/*` **endpoints below are not implemented** (Slice 3B.5, not authorized).  
+**Document Status:** Domain contracts implemented in `backend/app/domain/quant.py`, `domain/analytics.py`, `domain/risk.py` (Slices 3B.1–3B.4, approved). **Slice 3B.5 implements the read-only endpoints in §4** (`backend/app/api/v1/quant.py`, awaiting independent review). §2 is the original planning proposal, kept for traceability; where §2 and §4 differ, §4 is what is built and the deviations are listed in §4.3.  
 **Design Rules:** Strict Pydantic v2, Thin Route Handlers, Zero Mixed Greek Conventions, Explicit `calculation_version` / `is_inferred` / `rate_provenance` / `UNAVAILABLE` Fail-Closed Gates  
 
 ---
@@ -55,7 +55,7 @@ Error responses use AstraQuant's existing `CapabilityError` (`HTTP 422`):
 
 ---
 
-## 2. Proposed Endpoints (`/api/v1/quant/`) — Pure Compute & Read-Only Research
+## 2. Proposed Endpoints (planning proposal — superseded by §4)
 
 *(No endpoints alter trading state or place orders.)*
 
@@ -78,3 +78,48 @@ Error responses use AstraQuant's existing `CapabilityError` (`HTTP 422`):
 - **Vega:** Always label `vega_1pct` (`+1%` = `+0.01` vol change) distinctly from `vega_unit` (`+1.00` vol change).
 - **Rho:** Always explicitly disclose model (`Black-76`: `-T * V_76` holding $F$ fixed vs `BSM`: carrying spot at $r - q$) and provide `rho_1pct` (`+100 bps`).
 - **Implied Vol:** Stored/returned in decimal annualized volatility units (e.g., `0.1850` for `18.50%`), explicitly documented across schema docstrings.
+
+
+---
+
+## 4. Implemented Endpoints (Slice 3B.5) — `GET /api/v1/quant/*`
+
+All eight routes are `GET` (the Sprint 1 invariant: every API route is `GET`/`HEAD`/`OPTIONS`, CORS allows only those). Handlers validate the query, load point-in-time data through `backend/app/services/quant/facade.py` and call the approved engines; they contain no mathematics. Response models are frozen Pydantic v2 models with `extra="forbid"` and embed the engines' own result models verbatim (field names in `frontend/src/lib/quantTypes.ts`, kept in sync by a test).
+
+### 4.1 Routes
+
+| Route | Engine call | Required query | Response (top level) |
+| :--- | :--- | :--- | :--- |
+| `/rates/resolve` | `RateSelectionService.select` (via facade) | `rate_policy`, `pricing_ts_utc`, `contract_days`; `explicit_rate_cc` + `explicit_reference` only for `USER_EXPLICIT_CONSTANT` | `status` (`VALID`/`DEGRADED`), `warnings`, `rate_provenance` |
+| `/options/price-and-greeks` | `valuation.value_option` | `model`, `contract_type` (`CE`/`PE`), `underlying`, `strike`, `pricing_ts_utc`, `expiry_ts_utc`, `volatility`, `rate_policy`; `dividend_yield` required for `BSM`, rejected (≠0) for `BLACK76` | `contract_days`, inputs echoed, `greek_conventions`, `valuation` (`OptionValuation`) |
+| `/options/implied-volatility` | `iv_solver.implied_volatility` | as above minus `volatility`, plus `quote_ts_utc` (≤ `pricing_ts_utc`), `price_source` (`BBO_MID`/`LTP_EXPLICIT`/`EXPLICIT_PRICE`) and `bid`+`ask` / `ltp` / `market_price`; `max_quote_age_seconds` (default 300) | `quote_ts_utc`, `quote_age_seconds`, `quote_is_stale`, `result` (`ImpliedVolResult`) |
+| `/volatility/historical` | `volatility.close_to_close_volatility`, `parkinson_volatility` | `canonical_symbol`, `source_id`, `as_of_utc`; `timeframe` (default `1d`), `lookback_bars` (≤ 5000); non-daily bars require `periods_per_year`, `time_basis`, `max_gap_hours` | `data` (`DataWindowView`), `periods_per_year`, `time_basis`, `close_to_close`, `parkinson` |
+| `/statistics/series` | `statistics.describe_returns`, `autocorrelation`, `stationarity_tests`, `hurst_exponent` (DFA, RS), `variance_ratio` | data window as above; `hurst_bootstrap_samples` (0 or ≥ engine minimum, ≤ 1000), `seed`, `variance_ratio_q` | `data`, `return_type=LOG`, `n_returns`, `caveat=DESCRIPTIVE_FEATURE_NOT_SIGNAL`, the five results |
+| `/monte-carlo/simulate` | `monte_carlo.simulate_gbm` (+ `risk_neutral_european_value` for Q) | `measure`, `underlying_kind`, `s0` + `s0_observed_ts_utc` + `s0_source_reference`, `sigma` + timestamp + source, `horizon_years`, `as_of_utc`, `seed`; P: `real_world_drift` + `drift_source` (a `rate_policy` is refused, `UNSUPPORTED_ASSUMPTION`); Q: `rate_policy` required; optional `option_contract_type` + `option_strike` | `measure`, `measure_note`, `summary` (`SimulationSummary`, paths never returned), `rate_provenance`, `valuation` |
+| `/risk/var-es` | `risk_metrics.historical_var_es` / `parametric_var_es` / `simulate_gbm`(P) + `monte_carlo_var_es` | data window; `method`, `confidence` (0.95 / 0.99), `horizon_calendar_hours`; `underlying_quantity` and/or repeated `option_leg=CE|PE,strike,expiry_iso,quantity,implied_vol` (≤ 10) with `iv_observed_ts_utc`, `iv_source_reference`, `rate_policy`; MC needs `seed`, `horizon_years`, `time_basis`, `sigma` + `sigma_observed_ts_utc` + `sigma_source_reference` | `data`, `conventions`, `result` (`VaRESResult`), `simulation`, `option_rates` |
+| `/risk/backtest` | `risk_metrics.historical_var_es` per forecast + `backtest_var` (via facade `rolling_historical_backtest`) | data window; `confidence`, `horizon_calendar_hours`, `underlying_quantity`, `estimation_window` (≤ 1000), `max_forecasts` (≤ 500) | `data`, forecast counts and statuses, `conventions`, `result` (`BacktestResult`) |
+
+Underlying kind for VaR/backtest is derived from the Instrument Master: `FUTURE` → `FUTURES` (Black-76 legs); `INDEX`/`EQUITY` → `SPOT` (BSM legs). Other asset classes → `422 UNSUPPORTED_UNDERLYING`.
+
+### 4.2 Errors, statuses and limits
+- **HTTP 200 + engine status:** every engine result keeps its own status (`VALID`, `DEGRADED`, `INSUFFICIENT_SAMPLE`, `INVALID_INPUT`, `UNSUPPORTED_ASSUMPTION`, `EXPIRED`, `NO_CONVERGENCE`, …) and `null` values; nothing is substituted.
+- **HTTP 422 `{"error","message","status":"INVALID_INPUT","details"}`:** request validation (sanitized to `loc`/`msg`/`type`, no input echo), naive timestamps, `FUTURE_DATED_INPUT` (`as_of_utc` after server time, quote after pricing time), sentinel/blank provenance, unsupported combinations, `RESOURCE_LIMIT_EXCEEDED`, `UNSUPPORTED_UNDERLYING`, `UNSUPPORTED_ASSUMPTION`.
+- **HTTP 422 `CapabilityError` envelope (`"status":"UNAVAILABLE"`):** `INSTRUMENT_NOT_FOUND`, `DATA_SOURCE_NOT_FOUND`, `ENTITLEMENT_NOT_REGISTERED` / display not permitted, `DATA_UNAVAILABLE` (no bars at or before `as_of_utc`), `DATA_QUALITY_REJECTED` (non-finite or non-positive OHLC in the window), `RATE_BENCHMARK_UNAVAILABLE` / `_UNVERIFIED` / `_STALE`, `ENTITLEMENT_REQUIRED`, `RATE_SOURCE_AMBIGUOUS`.
+- **HTTP 500:** a fixed `{"error":"INTERNAL_ERROR"}` body for `/quant` paths; no exception text, DSN or configuration is returned. Non-`/quant` routes keep FastAPI's default behaviour.
+- **Limits:** lookback 5000 bars; 10 option legs; `n_paths × n_steps` ≤ 10,000,000 and engine `MAX_PATHS`/`MAX_STEPS`; full repricings (scenarios × legs) ≤ 500,000; backtest forecasts ≤ 500 and window ≤ 1000; Hurst bootstrap ≤ 1000.
+
+### 4.3 Deviations from the §2 proposal (for architect review)
+1. **GET instead of POST** for price-and-greeks, implied-volatility, statistics, monte-carlo and var-es: the approved Sprint 1 invariant and CORS policy allow only `GET`/`HEAD`/`OPTIONS`. All are pure computations; inputs travel as query parameters.
+2. **`chain-analytics` and `iv-surface` are deferred.** Both need a forward reference per expiry (matched futures or put-call-parity synthetic forward). No approved service provides it; building one would be a new engine, which 3B.5 forbids.
+3. **Monte Carlo is GBM only** (Merton / block bootstrap were never approved engines).
+4. **`/statistics/series` reads committed bars** (`canonical_symbol` + `source_id` + `as_of_utc`); caller-supplied return arrays are not accepted (no unprovenanced data).
+5. **Backtest is a separate route** (`/risk/backtest`) instead of a `run_backtest` flag, so VaR requests stay bounded.
+6. **`USER_EXPLICIT_CONSTANT` requires a real `explicit_reference`** at the API (the approved service would otherwise label the rate with the policy name). The engine is unchanged.
+7. **Realized intraday volatility is not exposed** (needs session calendars per request; deferred).
+
+### 4.4 Point-in-time, provenance and entitlement rules
+- Every timestamp must be timezone-aware; `as_of_utc` may not be after server time.
+- Bars are selected with `ts_exchange_utc <= as_of_utc` in SQL and re-checked in Python; a future bar is a hard error.
+- Every data-backed response carries `DataWindowView` (provider, `is_synthetic`, entitlement id and permitted use, first/last bar, quality-flagged bars, `source_reference`).
+- Display requires an `APPROVED` provider entitlement with `permitted_display` (existing `require_source_display_entitlement`); without it the data is not computed on.
+- Published rates are read with `publication_ts_utc <= pricing time`; none published → `RATE_BENCHMARK_UNAVAILABLE`; more than one source for a benchmark → `RATE_SOURCE_AMBIGUOUS`.

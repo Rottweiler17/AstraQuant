@@ -51,3 +51,22 @@ Every section (§1–§19) of the archived original plan was audited against the
 | **§17** | 11-sprint plan placing Next.js in Sprint 1 and Kite Connect in Sprint 2 | `IMPLEMENTATION_ROADMAP.md`, `TASKS.md` | **Conflicting** | **Resolved:** Unified Sprints 0–9 with strict Sprint 1 backend/DB/Pydantic/Pytest boundaries (no Next.js, order flow, ML, LLM, or unverified providers in Sprint 1). |
 | **§18** | Order-Flow, Research, and Virtual Trading acceptance test checklists | `ORDERFLOW_SPECIFICATION.md`, `RESEARCH_METHODOLOGY.md` | **Missing** as explicit checklists in detailed specs | Added explicit Order-Flow Acceptance Criteria (§4 of `ORDERFLOW_SPECIFICATION.md`) and Research/Virtual Acceptance Criteria (§3 of `RESEARCH_METHODOLOGY.md`). |
 | **§19** | Data/compliance distinctions (`trades vs quotes`, `aggressor vs inferred`, `snapshots vs events`, `candles vs trades`, `trades vs order events`, `current vs assumed entitlement`) & virtual trading license gate | `DATA_ENTITLEMENTS_AND_COMPLIANCE.md` | **Partially Missing** explicit checklist items | Added the 6 mandatory distinctions and virtual-trading license approval gate directly to `DATA_ENTITLEMENTS_AND_COMPLIANCE.md` §1 & §3. |
+
+
+---
+
+## Sprint 3B.5 Traceability (API & Terminal Integration, awaiting review)
+
+| Requirement (3B.5 authorization) | Implementation | Verification |
+| :--- | :--- | :--- |
+| Versioned read-only endpoints for rates, pricing/Greeks/IV, volatility, statistics/Hurst, Monte Carlo, VaR/ES, backtesting | `backend/app/api/v1/quant.py` (8 GET routes under `/api/v1/quant`) | `test_quant_routes_are_get_only_and_registered`, `test_whole_api_surface_is_read_only` |
+| Handlers do not reimplement mathematics | routes call `valuation`, `iv_solver`, `volatility`, `statistics`, `monte_carlo`, `risk_metrics` via `services/quant/facade.py` | regression tests: API JSON equals direct engine calls |
+| Strict Pydantic v2 validation, structured 422 | frozen `extra="forbid"` views; `QuantRequestError`; sanitized validation handler | invalid-input and envelope tests |
+| Timestamp, cutoff, point-in-time, future-dated rejection | aware-only timestamps; SQL `ts ≤ as_of` + Python re-check; `as_of ≤ server time`; quote ≤ pricing time | point-in-time and future-dated tests |
+| Rate provenance; no silent substitution | `resolve_rate` (explicit policy, no default, single source); provenance in every response | rate tests (unavailable, stale, unlicensed, sentinel) |
+| Data availability, entitlement | `require_source_display_entitlement`; `DATA_UNAVAILABLE`; `DATA_QUALITY_REJECTED` | entitlement and availability tests |
+| Status preservation | engine statuses returned verbatim with HTTP 200 | insufficient-sample / expired / invalid-status tests |
+| Request-size, simulation and compute limits | lookback, legs, paths×steps, repricings, backtest, bootstrap limits | limit tests |
+| No internal exceptions or configuration exposed | generic 500 for `/quant` | `test_unexpected_error_is_generic_500` |
+| Terminal panels with typed contracts, states, provenance, P/Q distinction, scenario-not-forecast, VaR conventions; no mocks in production | `frontend/src/components/quant/*`, `src/lib/quantTypes.ts`, `src/lib/api.ts` `fetchQuant` | `frontend/src/__tests__/quant.test.tsx`; contract sync test |
+| No execution, broker, OMS, ML, new providers, migrations | none added | whole-surface read-only test; import scan (Sprint 1) |

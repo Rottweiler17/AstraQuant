@@ -8,6 +8,18 @@ import type {
   OptionChainScanResult,
   UnderlyingIndexSpec,
 } from "./types";
+import type {
+  BacktestResponse,
+  HistoricalVolatilityResponse,
+  ImpliedVolatilityResponse,
+  MonteCarloResponse,
+  PriceAndGreeksResponse,
+  QuantErrorEnvelope,
+  QuantValidationIssue,
+  RateResolveResponse,
+  StatisticsResponse,
+  VaRESResponse,
+} from "./quantTypes";
 
 const DEFAULT_API_BASE = "http://127.0.0.1:8000/api/v1";
 
@@ -117,4 +129,139 @@ export function fetchOptionChainScan(params: {
   if (params.reference_price) qs.set("reference_price", params.reference_price);
   if (params.as_of_date) qs.set("as_of_date", params.as_of_date);
   return fetchJson<OptionChainScanResult>(`/contracts/option-chain/scan?${qs.toString()}`);
+}
+
+// --------------------------------------------------------------------------------------------
+// Sprint 3B.5 read-only quant analytics (`/api/v1/quant`). GET only; nothing is written.
+// --------------------------------------------------------------------------------------------
+
+/** A structured `/quant` failure. `kind` separates bad requests from missing data/entitlements. */
+export class QuantApiError extends Error {
+  readonly httpStatus: number;
+  readonly code: string;
+  readonly kind: "INVALID_INPUT" | "UNAVAILABLE" | "SERVER_ERROR" | "NETWORK";
+  readonly issues: readonly QuantValidationIssue[];
+
+  constructor(
+    message: string,
+    options: {
+      httpStatus: number;
+      code: string;
+      kind: QuantApiError["kind"];
+      issues?: readonly QuantValidationIssue[];
+    }
+  ) {
+    super(message);
+    this.name = "QuantApiError";
+    this.httpStatus = options.httpStatus;
+    this.code = options.code;
+    this.kind = options.kind;
+    this.issues = options.issues ?? [];
+  }
+}
+
+export type QuantParamValue = string | number | boolean | readonly string[] | null | undefined;
+export type QuantParams = Readonly<Record<string, QuantParamValue>>;
+
+function isEnvelope(value: unknown): value is QuantErrorEnvelope {
+  if (typeof value !== "object" || value === null) return false;
+  const v = value as Record<string, unknown>;
+  return typeof v.error === "string" && typeof v.message === "string";
+}
+
+function issuesOf(envelope: QuantErrorEnvelope): QuantValidationIssue[] {
+  const raw = envelope.details?.["errors"];
+  if (!Array.isArray(raw)) return [];
+  return raw.flatMap((item: unknown): QuantValidationIssue[] => {
+    if (typeof item !== "object" || item === null) return [];
+    const e = item as Record<string, unknown>;
+    const loc = Array.isArray(e.loc) ? e.loc.map((p) => String(p)) : [];
+    return [{ loc, msg: String(e.msg ?? ""), type: typeof e.type === "string" ? e.type : null }];
+  });
+}
+
+/** Build a query string; empty / undefined values are omitted, never defaulted. */
+export function buildQuantQuery(params: QuantParams): string {
+  const qs = new URLSearchParams();
+  for (const [key, value] of Object.entries(params)) {
+    if (value === undefined || value === null || value === "") continue;
+    if (Array.isArray(value)) {
+      for (const item of value) qs.append(key, String(item));
+    } else {
+      qs.set(key, String(value));
+    }
+  }
+  return qs.toString();
+}
+
+export async function fetchQuant<T>(path: string, params: QuantParams): Promise<T> {
+  const query = buildQuantQuery(params);
+  const url = `${getApiBaseUrl()}/quant${path}${query ? `?${query}` : ""}`;
+  let response: Response;
+  try {
+    response = await fetch(url, {
+      method: "GET",
+      headers: { Accept: "application/json" },
+      cache: "no-store",
+    });
+  } catch {
+    throw new QuantApiError("Analytics API unreachable", {
+      httpStatus: 0,
+      code: "NETWORK_ERROR",
+      kind: "NETWORK",
+    });
+  }
+  if (response.ok) {
+    return (await response.json()) as T;
+  }
+  const body: unknown = await response.json().catch(() => null);
+  if (response.status === 422 && isEnvelope(body)) {
+    throw new QuantApiError(body.message, {
+      httpStatus: 422,
+      code: body.error,
+      kind: body.status === "UNAVAILABLE" ? "UNAVAILABLE" : "INVALID_INPUT",
+      issues: issuesOf(body),
+    });
+  }
+  throw new QuantApiError(`Analytics request failed (HTTP ${response.status})`, {
+    httpStatus: response.status,
+    code: isEnvelope(body) ? body.error : "HTTP_ERROR",
+    kind: "SERVER_ERROR",
+  });
+}
+
+export function fetchQuantRate(params: QuantParams): Promise<RateResolveResponse> {
+  return fetchQuant<RateResolveResponse>("/rates/resolve", params);
+}
+
+export function fetchQuantPriceAndGreeks(params: QuantParams): Promise<PriceAndGreeksResponse> {
+  return fetchQuant<PriceAndGreeksResponse>("/options/price-and-greeks", params);
+}
+
+export function fetchQuantImpliedVolatility(
+  params: QuantParams
+): Promise<ImpliedVolatilityResponse> {
+  return fetchQuant<ImpliedVolatilityResponse>("/options/implied-volatility", params);
+}
+
+export function fetchQuantHistoricalVolatility(
+  params: QuantParams
+): Promise<HistoricalVolatilityResponse> {
+  return fetchQuant<HistoricalVolatilityResponse>("/volatility/historical", params);
+}
+
+export function fetchQuantStatistics(params: QuantParams): Promise<StatisticsResponse> {
+  return fetchQuant<StatisticsResponse>("/statistics/series", params);
+}
+
+export function fetchQuantMonteCarlo(params: QuantParams): Promise<MonteCarloResponse> {
+  return fetchQuant<MonteCarloResponse>("/monte-carlo/simulate", params);
+}
+
+export function fetchQuantVarEs(params: QuantParams): Promise<VaRESResponse> {
+  return fetchQuant<VaRESResponse>("/risk/var-es", params);
+}
+
+export function fetchQuantBacktest(params: QuantParams): Promise<BacktestResponse> {
+  return fetchQuant<BacktestResponse>("/risk/backtest", params);
 }
