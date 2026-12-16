@@ -1,6 +1,6 @@
 # AstraQuant — Sprint 3B API & Pydantic Contracts (§4 IMPLEMENTED in Slice 3B.5)
 
-**Document Status:** Domain contracts implemented in `backend/app/domain/quant.py`, `domain/analytics.py`, `domain/risk.py` (Slices 3B.1–3B.4, approved). **Slice 3B.5 implements the read-only endpoints in §4** (`backend/app/api/v1/quant.py`, awaiting independent review). §2 is the original planning proposal, kept for traceability; where §2 and §4 differ, §4 is what is built and the deviations are listed in §4.3.  
+**Document Status:** Domain contracts implemented in `backend/app/domain/quant.py`, `domain/analytics.py`, `domain/risk.py` (Slices 3B.1–3B.4, approved). **Slice 3B.5 implements the read-only endpoints in §4** (`backend/app/api/v1/quant.py`; with corrections R13–R15, APPROVED and CLOSED by the project owner (decision D1, 2026-12-16), including R13–R15). §2 is the original planning proposal, kept for traceability; where §2 and §4 differ, §4 is what is built and the deviations are listed in §4.3.  
 **Design Rules:** Strict Pydantic v2, Thin Route Handlers, Zero Mixed Greek Conventions, Explicit `calculation_version` / `is_inferred` / `rate_provenance` / `UNAVAILABLE` Fail-Closed Gates  
 
 ---

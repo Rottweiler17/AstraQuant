@@ -1,7 +1,7 @@
 # TASKS.md — AstraQuant Implementation Roadmap & Sprint Tracker
 
-**Current Phase:** Sprint 3B — Slices 3B.1–3B.4 **APPROVED and CLOSED** (3B.4 after correction R12); Slice 3B.5 (read-only `/api/v1/quant` API + `/quant` terminal view) **implemented, with independent-review corrections R13–R14 (accepted as implemented, pending final review) and R15 applied; awaiting independent architect review**  
-**Gate Status:** **STOPPED AFTER SLICE 3B.5** *(Sprint 4 is NOT authorized. No real RBI/FBIL rate ingestion. No live broker integration or execution. No ML/agentic research.)*  
+**Current Phase:** Sprint 3B — Slices 3B.1–3B.4 **APPROVED and CLOSED** (3B.4 after correction R12); Slice 3B.5 (read-only `/api/v1/quant` API + `/quant` terminal view) **APPROVED and CLOSED** by the project owner (decision D1, 2026-12-16), including corrections R13, R14 and R15. Owner decisions D1–D5 and D-S1–D-S6 recorded in [docs/DECISION_REGISTER.md](docs/DECISION_REGISTER.md)  
+**Gate Status:** **STOPPED AFTER SPRINT 3B — WAITING FOR THE MULTI-AGENT GOVERNANCE SETUP** *(Sprint 4 implementation is NOT authorized; its slicing 4.1–4.5 is accepted (D-S6) but not started. No real RBI/FBIL rate ingestion. No live broker integration or execution. No ML/agentic research.)*  
 **Authoritative Architecture:** [docs/MASTER_ARCHITECTURE.md](docs/MASTER_ARCHITECTURE.md)
 
 ---
@@ -78,7 +78,7 @@
 
 ---
 
-## Sprint 3B: Quantitative Core & Volatility/Greeks Engine *(Slices 3B.1–3B.4 APPROVED & CLOSED — Slice 3B.5 Implemented, Awaiting Independent Review)*
+## Sprint 3B: Quantitative Core & Volatility/Greeks Engine *(Slices 3B.1–3B.5 APPROVED & CLOSED)*
 
 **Status summary:**
 - Planning: completed (math spec, rate research, ADR-006/007, plan, API contracts, test strategy).
@@ -86,7 +86,7 @@
 - Slices 3B.1 & 3B.2: **APPROVED and CLOSED** by the independent architect (2026-12-15, `AstraQuant_Sprint3B_Slice1-2_R6.zip`; decision points (a) and (b) accepted). Approved baseline — not to be refactored.
 - Slice 3B.3: implemented with corrections R8–R11; **APPROVED and CLOSED** (2026-12-15, `AstraQuant_Sprint3B_Slice3_R11.zip`). The R11 implementation is the approved baseline — not to be refactored.
 - Slice 3B.4: **authorized and implemented** (2026-12-15); independent review found R12 (applied 2026-12-16); **APPROVED and CLOSED** (frozen by the 3B.5 authorization).
-- Slice 3B.5: **authorized and implemented** (2026-12-16); independent review found R13–R14 (applied 2026-12-16; accepted as implemented pending final review), then R15 (applied 2026-12-16); **awaiting independent architect review**.
+- Slice 3B.5: **authorized and implemented** (2026-12-16); independent review found R13–R14 (applied 2026-12-16; accepted as implemented pending final review), then R15 (applied 2026-12-16); **APPROVED and CLOSED** by the project owner (decision D1, 2026-12-16), including corrections R13, R14 and R15. Evidence: verification run 2026-12-16 13:52–13:58 IST (671 passed, all 23 steps exit 0). Approval is the owner's decision; no separate independent re-review of R15 is recorded.
 
 **Planning deliverables:**
 - [x] Primary-source reference-rate research & discounting methodology (`docs/SPRINT3B_REFERENCE_RATE_RESEARCH.md`, `ADR-006`, `docs/REFERENCE_REGISTER.md` `REF-RATE-001`..`003`) covering RBI 91-Day T-Bill & FBIL Overnight MIBOR (incl. Press Release `7/2025-26` effective `2025-08-04` and FBIL Benchmarks License Agreement gate)
@@ -158,10 +158,11 @@
 - [x] **R15 — server-side cache prevention:** `QuantNoStoreMiddleware` (pure ASGI, outermost user middleware) sets `Cache-Control: no-store, private` and `Pragma: no-cache` on every `/api/v1/quant` HTTP response (200 incl. engine statuses, 422 validation / `QuantRequestError` / `CapabilityError` / R13 / R14, 404, CORS preflight). The generic `/quant` 500 handler sets the same headers itself, because Starlette sends that response outside all user middleware. Non-quant routes unchanged.
   - `tests/test_sprint3b5_r15_cache_headers.py` (14 tests); existing tests unchanged; full suite `671 passed`.
   - Docs: API contracts §4.2, architect review §14, test strategy §7.4, handoff report.
-- [ ] **GATE:** Independent architect review of Slice 3B.5 (after R13–R15). Sprint 4 not authorized. *(The owner's product-vision blueprint of 2026-12-16 calls 3B.5 the "current approved milestone"; awaiting explicit confirmation, decision D1 in `docs/PRODUCT_VISION_RECONCILIATION.md`.)*
+- [x] **GATE:** Slice 3B.5 approval — APPROVED by the project owner, including R13–R15 (decision D1, 2026-12-16).
 - [x] Product-vision blueprint reconciliation (2026-12-16, documentation only): baseline re-verified, conflicts C1–C6, gaps G1–G13, decisions D1–D5 → `docs/PRODUCT_VISION_RECONCILIATION.md`.
 - [x] Sprint 4 architecture and data readiness (2026-12-16, documentation only; no implementation): existing foundations, missing pieces, candidate data paths A–E, proposed slicing 4.1–4.5, decisions D-S1–D-S6 → `docs/SPRINT4_ARCHITECTURE_AND_DATA_READINESS.md`.
-- [ ] **GATE:** Owner decisions D1–D5 and D-S1–D-S6, then formal Sprint 4 authorization.
+- [x] Owner decisions D1–D5 and D-S1–D-S6 recorded (2026-12-16) → `docs/DECISION_REGISTER.md`; owner-approved product vision stored as non-authoritative `docs/PRODUCT_VISION.md` (D5); `ORDERFLOW_SPECIFICATION.md` conditionally accepted (D4); decision closure report in `docs/ARCHITECT_HANDOFF_REPORT.md`.
+- [ ] **GATE:** Multi-agent governance setup (owner), then formal Sprint 4 authorization.
 - [x] Live PostgreSQL/TimescaleDB: `uv run alembic current` -> `20261215_0012 (head)` on the local Docker database (`astraquant_timescaledb`, healthy), verified 2026-12-15 via `scripts/verify_and_package.cmd`.
 - [x] Repeatable verification + packaging: `scripts/verify_and_package.cmd` runs docker, uv sync, alembic upgrade/current, pytest, ruff, mypy, frontend typecheck/lint/test/build and the `for Zip.md` architect ZIP, logging to `logs/verify_latest.log`.
 
@@ -171,8 +172,12 @@
 
 ### Sprint 4: Order-Flow Core (`L1`+) — Footprint, Volume Profile & Delta/CVD
 *(Depends on: Sprint 2 & Sprint 3; tick-exact mode gated to verified `L1`+ data)*
-- [ ] `services/orderflow/` normalizers, aggressor classifier (`BUY`/`SELL`/`UNKNOWN` preserved), Footprint, Delta/CVD, Volume Profile (`POC`/`VAH`/`VAL`/`HVN`/`LVN`)
-- [ ] TradingView Lightweight Charts + custom chart primitives initially
+*(Slicing accepted 2026-12-16, decision D-S6; implementation NOT authorized. See `docs/SPRINT4_ARCHITECTURE_AND_DATA_READINESS.md` and `docs/DECISION_REGISTER.md`.)*
+- [ ] 4.1 `SPRINT4_ORDERFLOW_MATHEMATICAL_SPECIFICATION.md` (independently reviewed before any engine code, D-S3), then aggressor classification (`BUY`/`SELL`/`UNKNOWN` preserved; order-match-derived side labelled `INFERRED` with its own method, never `OBSERVED`, D-S2), footprint, delta and CVD engines on synthetic fixtures
+- [ ] 4.2 Volume profile engine (`POC`/`VAH`/`VAL`/`HVN`/`LVN`; `EXACT_TICK` and `INFERRED_COARSE`)
+- [ ] 4.3 Persistence decision review + read-only API; results computed on read, no migration `0013` unless separately approved (D-S4)
+- [ ] 4.4 Frontend with TradingView Lightweight Charts (dependency, version and licence reviewed first, D-S5)
+- [ ] 4.5 Real-data adapter only after a provider and its licensing are approved (NSE Historical Order & Trade Data evaluated first; no purchase, adapter, ingestion or commercial use before full verification, D-S1)
 
 ### Sprint 5: Advanced Order Flow, `L2`/`L3` Book Analytics & Replay
 *(Depends on: Sprint 4 + verified `L2` snapshot or `L3` MBO data access)*

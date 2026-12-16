@@ -6,7 +6,52 @@ This document maintains a structured, copy-paste-ready engineering status report
 
 ---
 
-## Latest Report — Product Vision Reconciliation & Sprint 4 Readiness (Documentation Only)
+## Latest Report — Owner Decision Closure (D1–D5, D-S1–D-S6; Documentation Only)
+
+```markdown
+# AstraQuant — Owner Decision Closure Report
+Date: 2026-12-16 | Phase: Sprint 3B closed; Sprint 4 slicing accepted, not authorized | Status: STOPPED — WAITING FOR THE MULTI-AGENT GOVERNANCE SETUP
+No code, test, schema, migration, route, dependency, provider or approved quantitative engine was changed. ADR-003 was not edited. Sprint 4 has not begun.
+
+## 0. Input
+Owner message "AstraQuant — Owner Decision Resolution" (2026-12-16) resolving D1–D5 (docs/PRODUCT_VISION_RECONCILIATION.md) and D-S1–D-S6 (docs/SPRINT4_ARCHITECTURE_AND_DATA_READINESS.md).
+
+## 1. Decisions recorded (docs/DECISION_REGISTER.md, new)
+- D1 Slice 3B.5 APPROVED including R13, R14, R15. Evidence unchanged: verify run 2026-12-16 13:52:47–13:58:05 IST, 23/23 steps exit 0, pytest 671 passed, ruff/mypy clean, Vitest 19 passed, build 9/9, Alembic head 20261215_0012. R15 approval is the owner's decision; no separate independent re-review of R15 is recorded, and none is claimed.
+- D2 ADR-003 ACCEPTED as binding for the current phase; no broker order execution in current sprints; any future execution subsystem needs its own ADR (isolation, credentials, security, risk controls, testing, production approval). ADR-003 file not changed.
+- D3 Canonical navigation DEFERRED; MASTER_ARCHITECTURE.md §5.3 is the implementation authority; only views required by authorized scope.
+- D4 ORDERFLOW_SPECIFICATION.md CONDITIONALLY ACCEPTED as Sprint 4 baseline; to be clarified by SPRINT4_ORDERFLOW_MATHEMATICAL_SPECIFICATION.md before engines; conventions not silently changed.
+- D5 Product vision APPROVED for storage as docs/PRODUCT_VISION.md, marked non-authoritative.
+- D-S1 Evaluate NSE Historical Order & Trade Data first; no purchase, live adapter, ingestion or commercial use before full licence verification; synthetic fixtures allowed for tests.
+- D-S2 Order-match-derived aggressor side: own classification method, labelled INFERRED, never OBSERVED; limitations (modifications, auctions, missing events, sequence gaps) to be documented. Working method name INFERRED_ORDER_MATCH; enum unchanged until slice 4.1 is authorized.
+- D-S3 Mathematical specification completed and independently reviewed before engines.
+- D-S4 Compute on read; no migration 0013 in the initial slices.
+- D-S5 Lightweight Charts approved for slice 4.4 subject to dependency, version and licence review.
+- D-S6 Slicing 4.1–4.5 accepted.
+
+## 2. Documentation updated consistently
+- Sprint 3B.5 status → approved (D1): TASKS.md (phase, gate, Sprint 3B summary, gate items), docs/IMPLEMENTATION_ROADMAP.md (status; stale Sprint 2 heading corrected to Approved; Sprint 3 heading; Sprint 4 accepted slicing and binding constraints), docs/SPRINT3B_ARCHITECT_REVIEW.md (status note, §13/§14 headings, new §15 owner approval with evidence), README.md, docs/SPRINT3B_IMPLEMENTATION_PLAN.md, docs/SPRINT3B_MATHEMATICAL_SPECIFICATION.md, docs/SPRINT3B_API_CONTRACTS.md, docs/SPRINT3B_TEST_STRATEGY.md, docs/FRONTEND_ARCHITECTURE.md (also D3 rule), docs/REQUIREMENTS_TRACEABILITY_REPORT.md.
+- D2/D3/D5 note under the authority notice of docs/MASTER_ARCHITECTURE.md (no architectural content changed).
+- D4/D-S2 status line of docs/ORDERFLOW_SPECIFICATION.md (no mathematical content changed).
+- New docs/PRODUCT_VISION.md (D5): owner blueprint text with Markdown headings, non-authoritative banner.
+- docs/PRODUCT_VISION_RECONCILIATION.md §6 and docs/SPRINT4_ARCHITECTURE_AND_DATA_READINESS.md §7: decision outcomes; status lines updated.
+- TASKS.md Sprint 4 backlog rewritten as slices 4.1–4.5 with their constraints (all unchecked).
+- for Zip.md: zip AstraQuant_Decision_Closure.zip; required entries docs/DECISION_REGISTER.md and docs/PRODUCT_VISION.md added.
+
+## 3. Still open (not decided)
+Reconciliation items C2, C4, C5 (NSE session constants in the approved volatility module, recorded as multi-asset debt), remaining stale headers (DATA_ENTITLEMENTS_AND_COMPLIANCE.md, ADR-003/006/007 "Proposed"), gaps G2–G13.
+
+## 4. Verification
+- Only Markdown files changed. No test, ruff, mypy or frontend check was re-run this round; the last full run (above) remains the evidence of record.
+- The ZIP was built in the same way as the previous round: from the verified R15 package (176 entries, 0 forbidden), replacing every changed document and adding the new ones; each replaced or added entry is byte-identical to the repository copy. scripts\package_only.cmd was not run.
+
+## 5. Requested Next Step
+Owner sets up the multi-agent governance framework, then issues a formal Sprint 4 authorization (slice 4.1 starts with SPRINT4_ORDERFLOW_MATHEMATICAL_SPECIFICATION.md). STOP.
+```
+
+---
+
+## Archive — Product Vision Reconciliation & Sprint 4 Readiness Report (decisions resolved 2026-12-16, see the decision closure report above)
 
 ```markdown
 # AstraQuant — Product Vision Reconciliation & Sprint 4 Readiness Report

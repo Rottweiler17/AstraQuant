@@ -1,0 +1,88 @@
+# AstraQuant — Decision Register
+
+**Purpose:** One place for binding owner and architect decisions that are not themselves ADRs, with their source and the documents they affect. ADRs remain the record for architectural decisions; this register points to them where relevant.
+**Authority:** The project owner is the final authority. Entries are recorded as decided; nothing here authorizes work beyond the scope stated in each entry.
+
+---
+
+## Index
+
+| ID | Date | Decision | Status |
+| :--- | :--- | :--- | :--- |
+| DEC-2026-12-16-GET | 2026-12-16 | Quant compute endpoints are `GET` only, keeping the Sprint 1 read-only route invariant | Decided (owner, Slice 3B.5) |
+| D1 | 2026-12-16 | Slice 3B.5 approved, including corrections R13, R14 and R15 | Decided |
+| D2 | 2026-12-16 | ADR-003 accepted as binding for the current development phase | Decided |
+| D3 | 2026-12-16 | Final canonical navigation reconciliation deferred | Decided |
+| D4 | 2026-12-16 | `ORDERFLOW_SPECIFICATION.md` conditionally accepted | Decided |
+| D5 | 2026-12-16 | Product vision stored as non-authoritative `docs/PRODUCT_VISION.md` | Decided |
+| D-S1 | 2026-12-16 | Evaluate NSE Historical Order & Trade Data first; no purchase, adapter, ingestion or commercial use before full licence verification | Decided |
+| D-S2 | 2026-12-16 | Order-match-derived aggressor side is `INFERRED`, with its own method; never `OBSERVED` | Decided |
+| D-S3 | 2026-12-16 | Sprint 4 order-flow mathematical specification completed and independently reviewed before engines | Decided |
+| D-S4 | 2026-12-16 | Compute derived order-flow results on read; no migration `0013` in the initial Sprint 4 slices | Decided |
+| D-S5 | 2026-12-16 | Lightweight Charts approved for the Sprint 4 frontend slice, subject to dependency, version and licence review | Decided |
+| D-S6 | 2026-12-16 | Sprint 4 slicing 4.1–4.5 accepted | Decided |
+
+Source for D1–D5 and D-S1–D-S6: owner message "AstraQuant — Owner Decision Resolution", 2026-12-16, responding to `PRODUCT_VISION_RECONCILIATION.md` and `SPRINT4_ARCHITECTURE_AND_DATA_READINESS.md`.
+
+---
+
+## Product and architecture decisions
+
+### D1 — Sprint 3B.5 approval
+- **Decision:** APPROVED, including corrections R13, R14 and R15. Slices 3B.1–3B.5 are approved and closed.
+- **Evidence of record (unchanged):** `scripts\verify_and_package.cmd` 2026-12-16 13:52:47–13:58:05 IST, all 23 steps exit 0; pytest 671 passed; ruff clean; mypy clean (70 files); frontend typecheck/lint pass; Vitest 19 passed; build 9/9; Alembic head `20261215_0012`. R13–R14 were accepted as implemented by the independent architect pending final review; R15 approval is this owner decision, with no separate independent re-review recorded.
+- **Documents updated:** `TASKS.md`, `IMPLEMENTATION_ROADMAP.md`, `SPRINT3B_ARCHITECT_REVIEW.md` (§15), `ARCHITECT_HANDOFF_REPORT.md`, plus the status lines of `README.md`, `SPRINT3B_IMPLEMENTATION_PLAN.md`, `SPRINT3B_MATHEMATICAL_SPECIFICATION.md`, `SPRINT3B_API_CONTRACTS.md`, `SPRINT3B_TEST_STRATEGY.md`, `FRONTEND_ARCHITECTURE.md`, `REQUIREMENTS_TRACEABILITY_REPORT.md`.
+
+### D2 — ADR-003 (virtual trading only)
+- **Decision:** ACCEPTED as binding for the current development phase. No broker order execution is authorized in current sprints.
+- **Long-term:** the product vision includes separately authorized broker connectivity and live execution. A future ADR must define that architecture: isolation, credentials, security, risk controls, testing and production approval.
+- **Constraint:** ADR-003 itself is not edited now (its header still reads "Proposed"; this register is the record of its acceptance).
+
+### D3 — Frontend navigation
+- **Decision:** DEFER the final canonical navigation reconciliation (`PRODUCT_VISION.md` §19 vs `MASTER_ARCHITECTURE.md` §5.3).
+- **Rule meanwhile:** `MASTER_ARCHITECTURE.md` is the implementation authority. Introduce only views required by authorized sprint scope.
+
+### D4 — `ORDERFLOW_SPECIFICATION.md`
+- **Decision:** CONDITIONAL ACCEPTANCE. It is the baseline for Sprint 4 and must be clarified through `SPRINT4_ORDERFLOW_MATHEMATICAL_SPECIFICATION.md` before order-flow engine implementation.
+- **Constraint:** existing mathematical conventions are not silently changed; any change must be proposed explicitly.
+
+### D5 — Product vision
+- **Decision:** APPROVED for storage as `docs/PRODUCT_VISION.md`, clearly marked non-authoritative. `MASTER_ARCHITECTURE.md`, the ADRs, approved specifications and `IMPLEMENTATION_ROADMAP.md` remain authoritative for implementation governance.
+
+---
+
+## Sprint 4 decisions
+
+### D-S1 — Provider
+- Evaluate **NSE Historical Order & Trade Data** (NSE Data & Analytics, FAO segment) first.
+- **No purchase, live adapter, ingestion or commercial use** until licensing, storage, display, derived-analytics and research permissions are all verified.
+- Synthetic fixtures may be used for engineering and mathematical tests.
+
+### D-S2 — Aggressor classification from order matching
+- Classification derived from order matching must have **its own explicit classification method** and be labelled **`INFERRED`**. It must **never** be labelled `OBSERVED`.
+- Assumptions and limitations must be documented, including order modifications (time-priority changes), auctions (pre-open / call auction trades have no aggressor), missing events and sequence gaps (which yield `UNKNOWN` or `DEGRADED`, never a guessed side).
+- The method name is fixed in `SPRINT4_ORDERFLOW_MATHEMATICAL_SPECIFICATION.md` (working name `INFERRED_ORDER_MATCH`); the enum is not changed until slice 4.1 is authorized.
+
+### D-S3 — Mathematical specification
+- Complete `SPRINT4_ORDERFLOW_MATHEMATICAL_SPECIFICATION.md` and have it independently reviewed **before** implementing any engine.
+
+### D-S4 — Persistence
+- Compute derived order-flow results on read initially. **No migration `0013`** in the initial Sprint 4 slices.
+- Reconsider persistence only when justified by measured performance and separately authorized.
+
+### D-S5 — Lightweight Charts
+- Approved for the Sprint 4 frontend slice (4.4), subject to review of the dependency, its version and its licence before it is added.
+
+### D-S6 — Sprint 4 slicing
+| Slice | Scope |
+| :--- | :--- |
+| 4.1 | Mathematical specification, classification, footprint, delta and CVD engines using synthetic fixtures |
+| 4.2 | Volume profile engine, including `EXACT_TICK` and `INFERRED_COARSE` |
+| 4.3 | Persistence decision review and read-only API integration; no migration unless separately approved |
+| 4.4 | Frontend integration using Lightweight Charts |
+| 4.5 | Real-data adapter only after a provider and its licensing are approved |
+
+---
+
+## Current gate
+Sprint 4 implementation is **not authorized**. Work is stopped pending the owner's multi-agent governance setup and a formal Sprint 4 authorization. Approved quantitative engines, migrations and providers are unchanged.

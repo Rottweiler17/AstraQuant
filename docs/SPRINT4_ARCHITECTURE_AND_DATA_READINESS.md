@@ -1,7 +1,7 @@
 # AstraQuant — Sprint 4 Architecture & Data Readiness (Basic Order Flow)
 
 **Date:** 2026-12-16
-**Status:** Readiness assessment only. **Sprint 4 is not authorized**; nothing below has been implemented. Companion: `PRODUCT_VISION_RECONCILIATION.md`.
+**Status:** Readiness assessment only. **Sprint 4 implementation is not authorized**; nothing below has been implemented. Owner decisions D-S1–D-S6 (2026-12-16) are recorded in §7 and `DECISION_REGISTER.md`. Companion: `PRODUCT_VISION_RECONCILIATION.md`.
 **Sources:** `IMPLEMENTATION_ROADMAP.md` (Sprint 4), `ORDERFLOW_SPECIFICATION.md`, ADR-001/002/005, `DATA_REQUIREMENTS.md`, `DATA_ENTITLEMENTS_AND_COMPLIANCE.md`, `DATABASE_SCHEMA.md` §2.3, the owner's blueprint §5 and §8, and the repository code at the 3B.5 baseline.
 
 ---
@@ -123,3 +123,18 @@ Footprint, Volume Profile and CVD/Delta views using Lightweight Charts custom pr
 4. ADR-008: aggressor classification from exchange order-match data (D-S2).
 5. ADR-009 (if Path A is chosen): NSE historical order/trade data ingestion, timestamp and lot conversion, licence constraints.
 6. Data-provider evaluation record for the chosen path (checklist in `DATA_ENTITLEMENTS_AND_COMPLIANCE.md` §2.2).
+
+---
+
+## 7. Owner decision outcomes (2026-12-16)
+
+| ID | Outcome |
+| :--- | :--- |
+| D-S1 | Evaluate **NSE Historical Order & Trade Data** first. No purchase, live adapter, ingestion or commercial use until licensing, storage, display, derived-analytics and research permissions are all verified. Synthetic fixtures allowed for engineering and mathematical tests. |
+| D-S2 | Order-match-derived aggressor side gets **its own classification method and is labelled `INFERRED`**, never `OBSERVED`. Assumptions and limitations (order modifications, auctions, missing events, sequence gaps) must be documented. (Supersedes the "new explicit method value … not plain `OBSERVED`" recommendation in §5 by making `INFERRED` mandatory.) |
+| D-S3 | `SPRINT4_ORDERFLOW_MATHEMATICAL_SPECIFICATION.md` must be completed and **independently reviewed before** engine implementation. |
+| D-S4 | **Compute on read.** No migration `0013` in the initial slices; persistence reconsidered only on measured performance and separate authorization. |
+| D-S5 | Lightweight Charts **approved for slice 4.4**, subject to dependency, version and licence review. |
+| D-S6 | Slicing **4.1–4.5 accepted** as proposed in §4.5 (4.3 without migration unless separately approved; 4.5 only after provider and licence approval). |
+
+Sprint 4 implementation remains **not authorized**; work stops pending the owner's multi-agent governance setup.

@@ -1,6 +1,6 @@
 # AstraQuant — Sprint 3B Verification & Test Strategy (`PROPOSED`)
 
-**Document Status:** Sprint 3B Planning Deliverable. Rows for rates, pricing, Greeks and IV are implemented and approved (Slices 3B.1/3B.2, closed 2026-12-15). Rows for volatility and statistics are implemented in Slice 3B.3 (see §3) with corrections R8–R11 (§4), approved and closed 2026-12-15. Monte Carlo and VaR/ES rows are implemented in Slice 3B.4 (see §5) with correction R12 (§6), approved. Slice 3B.5 API and terminal integration tests are in §7, awaiting independent review.  
+**Document Status:** Sprint 3B Planning Deliverable. Rows for rates, pricing, Greeks and IV are implemented and approved (Slices 3B.1/3B.2, closed 2026-12-15). Rows for volatility and statistics are implemented in Slice 3B.3 (see §3) with corrections R8–R11 (§4), approved and closed 2026-12-15. Monte Carlo and VaR/ES rows are implemented in Slice 3B.4 (see §5) with correction R12 (§6), approved. Slice 3B.5 API and terminal integration tests are in §7 (corrections R13–R15 in §7.3–§7.4); Slice 3B.5 APPROVED and CLOSED by the project owner (decision D1, 2026-12-16), including R13–R15.  
 **Rule:** Every mathematical and statistical function must be verified deterministically in `tests/` with explicit reference checks, edge cases, finite-difference checks, and fail-closed tests before any Sprint 3B implementation is signed off.
 
 ---

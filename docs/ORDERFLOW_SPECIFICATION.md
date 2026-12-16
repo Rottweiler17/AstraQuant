@@ -1,6 +1,6 @@
 # AstraQuant — Order-Flow Specification
 
-**Status:** Draft (Consolidated Sprint 0 — Awaiting Architect Sign-Off)  
+**Status:** **Conditionally accepted** by the project owner (decision D4, 2026-12-16) as the baseline for Sprint 4. Before any order-flow engine is implemented it must be clarified by `SPRINT4_ORDERFLOW_MATHEMATICAL_SPECIFICATION.md` (to be independently reviewed, D-S3). Existing mathematical conventions in this document are not silently changed; any change is proposed explicitly in that specification. Order-match-derived aggressor side is `INFERRED` with its own classification method, never `OBSERVED` (D-S2).  
 **Primary Initial Market:** NSE Index Futures & Options (`NIFTY`, `BANKNIFTY`)  
 **Core Mandate:** Strictly separate **Observed** market microstructure signals from **Inferred** approximations across four distinct capability tiers (`OHLCV`, `L1`, `L2`, `L3`). Never fabricate unsupported metrics or coerce `UNKNOWN` volume.
 

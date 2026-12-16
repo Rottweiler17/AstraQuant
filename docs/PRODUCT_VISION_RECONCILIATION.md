@@ -2,7 +2,7 @@
 
 **Date:** 2026-12-16
 **Input:** "AstraQuant Master Project Vision & Technical Blueprint" supplied by the project owner on 2026-12-16 (referred to below as *the blueprint*, cited by its section numbers §1–§25).
-**Status:** Analysis only. No code, schema, route or approved specification has been changed. Items marked **DECISION** need the owner's or architect's authorization before any approved document changes.
+**Status:** Analysis only. No code, schema, route or approved specification was changed by this analysis. **All decisions D1–D5 were resolved by the owner on 2026-12-16** — see §6 and `DECISION_REGISTER.md`.
 
 > The blueprint states that it "does not override existing approved specifications, ADRs, contracts or roadmap decisions" (§25). This document therefore records where the repository already satisfies the blueprint, where the two conflict, and where the repository has no documentation yet. It does not treat any blueprint feature as approved.
 
@@ -100,3 +100,17 @@ Sprint 4-specific documentation gaps are listed in `SPRINT4_ARCHITECTURE_AND_DAT
 | D3 | Canonical terminal view list (blueprint §19 vs `MASTER_ARCHITECTURE.md` §5.3). | Decide during Sprint 4 planning. |
 | D4 | Approve or revise `ORDERFLOW_SPECIFICATION.md` before Sprint 4; correct stale statuses. | Approve with the Sprint 4 clarifications in the readiness document. |
 | D5 | Add the blueprint to `docs/` as a non-authoritative vision document. | Yes. |
+
+---
+
+## 6. Owner decision outcomes (2026-12-16)
+
+| ID | Outcome | Effect |
+| :--- | :--- | :--- |
+| D1 | **APPROVED** — Slice 3B.5 including R13, R14, R15 | Status lines updated across TASKS, roadmap, Sprint 3B documents, README and handoff report; test evidence unchanged (671 passed, run 2026-12-16 13:52–13:58 IST). |
+| D2 | **ACCEPTED** — ADR-003 binding for the current phase | C1 resolved for now: no broker execution in current sprints; a future ADR will define any execution subsystem. ADR-003 file unchanged. |
+| D3 | **DEFERRED** — canonical navigation | C3: `MASTER_ARCHITECTURE.md` §5.3 remains the authority; only views required by authorized scope are introduced. |
+| D4 | **CONDITIONALLY ACCEPTED** — `ORDERFLOW_SPECIFICATION.md` | C6 (order-flow part): baseline for Sprint 4, clarified by `SPRINT4_ORDERFLOW_MATHEMATICAL_SPECIFICATION.md` before engines; conventions not silently changed. |
+| D5 | **APPROVED** — store the vision | G1 closed: `docs/PRODUCT_VISION.md`, marked non-authoritative. |
+
+Remaining open items from this analysis (not decided, not scheduled): C2, C4, C5 (NSE session constants in the approved volatility module — recorded as multi-asset debt), the other stale statuses in C6 (`DATA_ENTITLEMENTS_AND_COMPLIANCE.md`, ADR-006/007 headers), and gaps G2–G13.

@@ -1,6 +1,6 @@
 # AstraQuant — Frontend Architecture (Sprint 2 Shell)
 
-**Status:** Implemented (Sprint 2 shell; Sprint 3B.5 Quant Analytics view added — awaiting independent review)  
+**Status:** Implemented (Sprint 2 shell; Sprint 3B.5 Quant Analytics view added — approved by the owner, decision D1, 2026-12-16). Navigation: this document and `MASTER_ARCHITECTURE.md` §5.3 remain the implementation authority; final canonical navigation reconciliation with `PRODUCT_VISION.md` §19 is deferred and only views required by authorized sprint scope are added (decision D3)  
 **Stack:** Next.js 15 App Router, React 19, TypeScript (`strict: true`), Tailwind CSS, Vitest + React Testing Library
 
 ---

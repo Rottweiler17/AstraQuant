@@ -55,7 +55,7 @@ Every section (§1–§19) of the archived original plan was audited against the
 
 ---
 
-## Sprint 3B.5 Traceability (API & Terminal Integration, awaiting review)
+## Sprint 3B.5 Traceability (API & Terminal Integration; approved by the owner with R13–R15, decision D1, 2026-12-16)
 
 | Requirement (3B.5 authorization) | Implementation | Verification |
 | :--- | :--- | :--- |

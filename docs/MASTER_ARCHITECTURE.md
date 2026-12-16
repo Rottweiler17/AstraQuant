@@ -7,6 +7,8 @@
 
 > **Authority Notice:** Per [ADR-004](ADR/004-architecture-authority-and-consolidation.md), this document (`docs/MASTER_ARCHITECTURE.md`) is the **sole authoritative architecture specification** for AstraQuant. The earlier root draft (`Master_Architecture.md`) has been moved to [ORIGINAL_FULL_IMPLEMENTATION_PLAN.md](archive/ORIGINAL_FULL_IMPLEMENTATION_PLAN.md) as non-authoritative historical reference.
 
+> **Owner decisions (2026-12-16, `DECISION_REGISTER.md`):** this document remains the implementation authority, including for terminal navigation (§5.3; final reconciliation deferred, D3). The owner-approved [PRODUCT_VISION.md](PRODUCT_VISION.md) is a **non-authoritative** long-term product vision (D5); it does not change the invariants in §1. ADR-003 (virtual-only) is accepted as binding for the current development phase (D2): no broker order execution is authorized in current sprints, and any future broker connectivity requires its own ADR and approvals.
+
 ---
 
 ## 1. Product Vision & Non-Negotiable Operating Restrictions
