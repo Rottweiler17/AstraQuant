@@ -6,7 +6,49 @@ This document maintains a structured, copy-paste-ready engineering status report
 
 ---
 
-## Latest Report — Sprint 4 Slice 4.3 Facade and Read-only API Technically Accepted
+## Latest Report — Sprint 4 Slice 4.4 Order-Flow Frontend Views Technically Accepted
+
+```markdown
+# AstraQuant — Sprint 4 Slice 4.4 Report (Order-Flow Frontend Views, Synthetic Only)
+Date: 2026-12-17 (IST) | Phase: Sprint 4 | Status: SLICE 4.4 TECHNICALLY ACCEPTED (Principal Architect, DEC-2026-12-17-DEL); SLICES 4.1–4.4 COMPLETE; SLICE 4.5 BLOCKED ON PROVIDER LICENSING (D-S1); LATENCY: OWNER KEPT COMPUTE ON READ UNTIL 4.5 (DEC-2026-12-17-DS4L)
+No backend change, migration, real data, new dependency, provider or broker code. frontend/package.json and lock file unchanged.
+
+## 1. Implemented
+- /orderflow terminal view (navigation item "Order Flow") over the slice 4.3 GET API, three panels:
+  - Footprint: price × bar grid (every tick between the session high and low), sell × buy per cell with unknown-side volume, buy/sell imbalance highlighting, stacks, per-bar delta/unknown/total and flags.
+  - Delta and CVD: bar delta table; CVD chart (SVG) with the cumulative unknown-side series beside it, session boundaries, divergence markers, excluded sessions and effective anchor for anchored spans.
+  - Volume profile: range profile (EXACT_TICK or INFERRED_COARSE with timeframe) with POC, value area, HVN/LVN; session levels with initial balance and value-area migration.
+- Every result shows a provenance strip: status, reasons, source, capability tier, SYNTHETIC badge, observed/inferred basis (observed only when every method is OBSERVED; order-match always inferred, D-S2), fidelity, unknown-side share, calculation and facade versions, instrument and request scope, data cut-off, freshness, client receipt time, entitlement and input hash. UNAVAILABLE shows reasons and no values; DEGRADED shows a banner with the values.
+- Client (frontend/src/lib/orderflowApi.ts): GET with no-store; HTTP 200 UNAVAILABLE returned as data; 422 mapped to sanitized issues; 500 and network failures shown without the response body.
+- Charts are custom SVG/HTML primitives; Lightweight Charts deferred (DEC-2026-12-17-S44, Principal Architect under the delegation). This departs from the D-S6 slice label; recorded for the owner's information.
+
+## 2. Independent review (docs/reviews/SPRINT4_SLICE44_INDEPENDENT_REVIEW.md)
+Round 1 (frontend/QA/security): CONDITIONAL, S44-01..13 (2 MAJOR: chart-library decision not recorded, build not verified). All fixed, recorded or accepted. Round 2 (Principal Architect): CONDITIONAL on recording DEC-2026-12-17-S44 (done) plus PA44-01..04 (fixed). Decision: APPROVED.
+
+## 3. Tests and checks
+- Container: npm run typecheck clean; npm run lint 0 problems; npm test 61 passed (19 earlier + 42 order-flow, fixtures = slice 4.3 backend golden files); npm run build passes (/orderflow 8.94 kB). Backend unchanged since the slice 4.3 run: pytest 1294 passed, ruff and mypy clean.
+- PC verification (scripts\verify_and_package.cmd) for the combined 4.1–4.4 checkpoint: run on the owner's PC 2026-12-17 16:26–16:32 IST (logs\verify_latest.log): all 23 steps exit 0. Docker/TimescaleDB up; alembic at 20261215_0012 (no new migration); fresh-DB upgrade, downgrade to 0011, re-upgrade and CHECK enforcement pass; pytest 1294 passed (1 existing warning); ruff clean; mypy clean (79 files); npm typecheck, lint, test (61 passed) and build pass; zip AstraQuant_Sprint4_Slice44.zip (258 entries, 0 forbidden), rebuilt by package_only.cmd after this line was filled in.
+- Acceptance criteria §5 (4.4): dependency item met as "no dependency added" (DEC-2026-12-17-S44); every view shows source, tier, observed/inferred, fidelity, unknown share, calculation version and UNAVAILABLE/DEGRADED states: met; typecheck, lint, Vitest and build pass: met.
+
+## 4. Files changed in slice 4.4
+New: frontend/src/lib/orderflowTypes.ts; frontend/src/lib/orderflowApi.ts; frontend/src/components/orderflow/OrderFlowCommon.tsx, FootprintPanel.tsx, DeltaCvdPanel.tsx, VolumeProfilePanel.tsx, OrderFlowWorkbench.tsx; frontend/src/app/orderflow/page.tsx; frontend/src/__tests__/orderflow.test.tsx; docs/reviews/SPRINT4_SLICE44_INDEPENDENT_REVIEW.md.
+Changed: frontend/src/components/AppShell.tsx (one navigation item); docs/governance/DECISION_REGISTER.md (DEC-2026-12-17-S44); docs/ARCHITECT_HANDOFF_REPORT.md; TASKS.md; README.md; for Zip.md.
+
+## 5. Deferral register (owner of each item = Implementation Lead of the target slice)
+All slice 4.3 deferrals (archived report below, §5) stand unchanged. New in 4.4:
+| Item | Reason | Impact now | Target | Acceptance condition |
+|---|---|---|---|---|
+| Lightweight Charts (DEC-2026-12-17-S44) | No view needs pan/zoom yet | Static SVG/HTML charts | First interactive time-series view; no later than Sprint 5 planning | D-S5 review recorded, TradingView attribution added, owner unlocks package.json/lock |
+| S44-12: 200-response check covers status and reasons only | Backend contract is pinned by golden tests | A malformed result would fail while rendering | Accepted (Principal Architect) | Revisit if the API gains other clients |
+| S44-13: frontend tests read backend golden files | Keeps UI types pinned to real responses | Needs the full checkout | Accepted (Principal Architect) | Revisit if frontend CI runs on its own |
+
+## 6. Next
+Slices 4.1–4.4 are complete on synthetic data. Slice 4.5 (NSE adapter) stays blocked until provider licensing is verified (D-S1, NSE §7.4 question). Owner decided 2026-12-17: keep compute on read until 4.5 and decide persistence there on a licensed sample (DEC-2026-12-17-DS4L). Owner decisions pending: NSE licence questions, DC-3/DC-4 for order-log ingestion.
+```
+
+---
+
+## Archive — Sprint 4 Slice 4.3 Facade and Read-only API Technically Accepted (superseded by the slice 4.4 report above)
 
 ```markdown
 # AstraQuant — Sprint 4 Slice 4.3 Report (Facade and Read-only GET API, Compute on Read, Synthetic Only)
@@ -27,7 +69,7 @@ Round 1: security REJECTED (S43-SEC-01 BLOCKER: exponent parameters such as rati
 - Container: pytest 1294 passed (1153 earlier + 141 slice 4.3), 1 existing warning; ruff check clean; mypy backend clean (79 files). 7 golden JSON files (OK, DEGRADED and UNAVAILABLE envelopes).
 - Coverage (trace-based line measurement, no new dependency): services/orderflow and api/v1/orderflow.py 95.5 % (1220/1277 executable lines); facade 91.7 %, API 98.7 %.
 - Latency (engine path, one session, synthetic, container): about 37 s per million trades; 2 million trades ≈ 74 s against the 2 s budget (SPRINT4_ARCHITECTURE §3). Budget missed: owner decision requested (D-S4).
-- PC verification (scripts\verify_and_package.cmd): PC_VERIFY_43_PLACEHOLDER
+- PC verification (scripts\verify_and_package.cmd): not run separately for 4.3 (the owner was using the PC); covered by the combined 4.1–4.4 run recorded in the slice 4.4 report above.
 - Acceptance criteria §4 (4.3): GET only, 405 elsewhere, isolation test covers new routes: met. Sanitized envelopes: met. no-store on every response incl. 422/500/405/404/preflight: met. Query-size guard on new prefixes: met. Latency measured and reported, decision brought to the owner: met (decision pending). No migration 0013: met.
 
 ## 4. Files changed in slice 4.3

@@ -26,6 +26,8 @@
 | DEC-2026-12-17-S41 | 2026-12-17 | Sprint 4 math spec revision 3, P1–P9, ADR-008, domain changes DC-1/DC-2/DC-5 approved; slice 4.1 authorized (synthetic data only) | Decided (owner) |
 | DEC-2026-12-17-DEL | 2026-12-17 | Standing engineering delegation: agents accept slices and proceed through the approved Sprint 4 roadmap; owner approval only at listed boundaries | Decided (owner) |
 | DEC-2026-12-17-OARCH1 | 2026-12-17 | O-ARCH-1: register the existing, unchanged `QuantNoStoreMiddleware` in `main.py` for `/api/v1/orderflow` and `/api/v1/volume-profile` | Decided (owner) |
+| DEC-2026-12-17-S44 | 2026-12-17 | Slice 4.4 order-flow views use custom SVG/HTML chart primitives; Lightweight Charts deferred (no dependency added) | Decided (Principal Architect, under DEC-2026-12-17-DEL) |
+| DEC-2026-12-17-DS4L | 2026-12-17 | Compute-on-read latency: keep compute on read through 4.4; decide persistence at 4.5 on a licensed sample | Decided (owner) |
 
 Source for D1–D5 and D-S1–D-S6: owner message "AstraQuant — Owner Decision Resolution", 2026-12-16, responding to `PRODUCT_VISION_RECONCILIATION.md` and `SPRINT4_ARCHITECTURE_AND_DATA_READINESS.md`.
 
@@ -125,7 +127,25 @@ Source for D1–D5 and D-S1–D-S6: owner message "AstraQuant — Owner Decision
 - **Records:** status is kept in `TASKS.md`, this register and `docs/ARCHITECT_HANDOFF_REPORT.md`. Git commits and checkpoints after each accepted slice are made by the owner on the PC (the agents' tooling cannot run git there).
 - **Unchanged constraints:** D-S4 (no migration `0013` without separate approval), D-S5 (Lightweight Charts subject to dependency, version and licence review), DEC-2026-12-16-GET (read-only `GET` endpoints), ADR-003 (no broker execution).
 
+### DEC-2026-12-17-S44 — Order-flow charts without Lightweight Charts in slice 4.4
+- **Source:** Principal Architect ruling on finding S44-01, slice 4.4 review (`docs/reviews/SPRINT4_SLICE44_INDEPENDENT_REVIEW.md`), under the standing delegation DEC-2026-12-17-DEL.
+- **Decided:** slice 4.4 renders the footprint, delta/CVD and volume-profile views with custom SVG/HTML chart primitives and adds no dependency; `frontend/package.json` and the lock file are unchanged. MASTER_ARCHITECTURE §1/§5.3 approve "Lightweight Charts and custom chart primitives initially"; D-S5 approves Lightweight Charts but does not require it. The decision adds no cost, licence, scope, security or protected-file change and is reversible.
+- **Acceptance §5 item 1** ("Dependency, version and licence review recorded; TradingView attribution present") is met as: no dependency added, so no licence or attribution obligation.
+- **Deferral:**
+  - Reason: no view needs pan/zoom or interactive time-series charting yet.
+  - Impact: the views are static SVG/HTML, with no interactive zoom.
+  - Owner: Implementation Lead.
+  - Target: the first view that needs interactive time-series charting, and no later than Sprint 5 planning.
+  - Acceptance condition: before that view merges, the D-S5 version and licence review is recorded, the TradingView attribution notice and link are added, and the owner unlocks `frontend/package.json` and the lock file (governance §8.4).
+- **Note for the owner (information, not approval):** this departs from the D-S6 slice label "Frontend with Lightweight Charts".
+
+### DEC-2026-12-17-DS4L — Compute-on-read latency (D-S4 follow-up)
+- **Source:** owner's choice "Keep compute-on-read until 4.5" on the decision card of 2026-12-17 (16:24 IST).
+- **Context:** the slice 4.3 engine path measured about 37 s per million trades against the SPRINT4_ARCHITECTURE §3 budget of 2 s for 2 million trades (synthetic, container).
+- **Decided:** D-S4 stands: results are computed on read and there is no migration `0013` now. The persistence question (stored per-session results versus a revised budget) is decided at slice 4.5, measured on a licensed real-data sample. The latency miss is a known, accepted gap until then.
+- **Not approved:** migration `0013`; any change to the latency budget.
+
 ---
 
 ## Current gate
-GOV-1 is approved. Under the standing delegation (DEC-2026-12-17-DEL), the agents accept slices technically and proceed through Sprint 4 slices 4.1–4.4 in order, on synthetic data, with no migration unless separately approved, read-only `GET` routes only, and no broker code. Slice 4.5 (real-data adapter) needs verified provider licensing and an owner decision. Approved quantitative engines, migrations and providers are unchanged.
+GOV-1 is approved. Under the standing delegation (DEC-2026-12-17-DEL), the agents accept slices technically and proceed through Sprint 4 slices 4.1–4.4 in order (4.1–4.4 technically accepted 2026-12-17), on synthetic data, with no migration unless separately approved, read-only `GET` routes only, and no broker code. Slice 4.5 (real-data adapter) needs verified provider licensing and an owner decision. Approved quantitative engines, migrations and providers are unchanged.

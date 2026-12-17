@@ -17,6 +17,7 @@ const NAV_ITEMS = [
   { href: "/instruments", label: "Instrument Master Explorer" },
   { href: "/contracts", label: "F&O Contract Coverage" },
   { href: "/quant", label: "Quant Analytics" },
+  { href: "/orderflow", label: "Order Flow" },
 ] as const;
 
 export function AppShell({ children }: AppShellProps) {
