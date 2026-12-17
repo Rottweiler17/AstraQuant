@@ -8,6 +8,7 @@ from backend.app.api.v1.data_health import router as data_health_router
 from backend.app.api.v1.health import router as health_router
 from backend.app.api.v1.instruments import router as instruments_router
 from backend.app.api.v1.market_data import router as market_data_router
+from backend.app.api.v1.orderflow import orderflow_router, profile_router
 from backend.app.api.v1.quant import router as quant_router
 
 api_v1_router = APIRouter()
@@ -18,3 +19,5 @@ api_v1_router.include_router(contracts_router)
 api_v1_router.include_router(instruments_router)
 api_v1_router.include_router(market_data_router)
 api_v1_router.include_router(quant_router)
+api_v1_router.include_router(orderflow_router)
+api_v1_router.include_router(profile_router)

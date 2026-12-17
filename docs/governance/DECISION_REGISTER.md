@@ -24,6 +24,8 @@
 | D-S6 | 2026-12-16 | Sprint 4 slicing 4.1–4.5 accepted | Decided |
 | GOV-1 | 2026-12-16 | Multi-agent engineering governance (agents, governance docs, hooks) | Decided (owner, 2026-12-17) |
 | DEC-2026-12-17-S41 | 2026-12-17 | Sprint 4 math spec revision 3, P1–P9, ADR-008, domain changes DC-1/DC-2/DC-5 approved; slice 4.1 authorized (synthetic data only) | Decided (owner) |
+| DEC-2026-12-17-DEL | 2026-12-17 | Standing engineering delegation: agents accept slices and proceed through the approved Sprint 4 roadmap; owner approval only at listed boundaries | Decided (owner) |
+| DEC-2026-12-17-OARCH1 | 2026-12-17 | O-ARCH-1: register the existing, unchanged `QuantNoStoreMiddleware` in `main.py` for `/api/v1/orderflow` and `/api/v1/volume-profile` | Decided (owner) |
 
 Source for D1–D5 and D-S1–D-S6: owner message "AstraQuant — Owner Decision Resolution", 2026-12-16, responding to `PRODUCT_VISION_RECONCILIATION.md` and `SPRINT4_ARCHITECTURE_AND_DATA_READINESS.md`.
 
@@ -85,6 +87,12 @@ Source for D1–D5 and D-S1–D-S6: owner message "AstraQuant — Owner Decision
 | 4.4 | Frontend integration using Lightweight Charts |
 | 4.5 | Real-data adapter only after a provider and its licensing are approved |
 
+### DEC-2026-12-17-OARCH1 — Guards for the order-flow API (O-ARCH-1)
+- Source: owner's choice "Register guards in main.py" on the decision card of 2026-12-17 (15:42 IST).
+- Decided: `backend/app/main.py` (approved 3B.5 code) may register the existing `QuantNoStoreMiddleware`, unchanged, for the two new prefixes, so every response there (including 405, 404 and CORS preflight) carries `Cache-Control: no-store, private` and `Pragma: no-cache`. No other change to `main.py`; the quant middleware classes and handlers are unchanged.
+- The query-size guard (8 KiB) and the sanitized 422/500 envelopes for the new routes live in the route class of `backend/app/api/v1/orderflow.py`.
+- Recorded residual (slice 4.3 review, S43-SEC-09): the global 500 handler in `main.py` still covers `/quant` only; extending it would need a further owner decision.
+
 ---
 
 ## Governance decisions
@@ -106,7 +114,18 @@ Source for D1–D5 and D-S1–D-S6: owner message "AstraQuant — Owner Decision
   - Slice 4.1 is authorized: price grid, classification, footprint, imbalances, delta and CVD engines on synthetic fixtures. No database migration, no API route, no real data, no new dependency, no broker code.
 - **Not decided:** DC-3, DC-4 (slice 4.5); slices 4.2–4.5; NSE purchase (D-S1 still applies).
 
+### DEC-2026-12-17-DEL — Standing engineering delegation and automatic slice progression
+- **Source:** owner message "AstraQuant — Standing Engineering Delegation & Autonomous Sprint Execution Policy", 2026-12-17 07:43 UTC (13:13 IST).
+- **Decided:**
+  - Within the approved Master Architecture, ADRs, specifications, roadmap and recorded decisions, routine engineering decisions are delegated to the agents: plan, implement, test, specialist review, Principal Architect review, fix, re-verify, update records, then begin the next planned slice. The owner is not asked to approve fixes, test results, review findings or technical acceptance of a slice.
+  - Roles: the Principal Architect owns architecture compliance, reviews every slice, issues APPROVED / CONDITIONAL / REJECTED with evidence, decides whether a condition blocks progression, and authorizes technical progression between roadmap slices. The Implementation Lead owns implementation and corrections and never marks its own work independently approved. Specialist and QA reviewers verify corrections themselves and confirm the full suite passes.
+  - Automatic progression applies to the slices in the approved roadmap (D-S6): 4.1 → 4.2 → 4.3 → 4.4. Slice 4.5 still requires verified provider licensing (D-S1).
+  - A deferred finding must record its reason, impact, owner, target slice and acceptance condition.
+- **Owner approval still required before:** purchases or new external costs; data-provider licences or commercial obligations; real market data without verified entitlement; changes to approved architecture or material scope expansion; unapproved changes to protected quantitative modules or security boundaries; broker connectivity or live order placement or execution; irreversible or high-impact actions outside the approved plan.
+- **Records:** status is kept in `TASKS.md`, this register and `docs/ARCHITECT_HANDOFF_REPORT.md`. Git commits and checkpoints after each accepted slice are made by the owner on the PC (the agents' tooling cannot run git there).
+- **Unchanged constraints:** D-S4 (no migration `0013` without separate approval), D-S5 (Lightweight Charts subject to dependency, version and licence review), DEC-2026-12-16-GET (read-only `GET` endpoints), ADR-003 (no broker execution).
+
 ---
 
 ## Current gate
-GOV-1 is approved. **Only Sprint 4 slice 4.1 is authorized** (DEC-2026-12-17-S41), on synthetic data, with no migration, API, real data, new dependency or broker code. Slices 4.2–4.5 need separate owner authorization. Approved quantitative engines, migrations and providers are unchanged.
+GOV-1 is approved. Under the standing delegation (DEC-2026-12-17-DEL), the agents accept slices technically and proceed through Sprint 4 slices 4.1–4.4 in order, on synthetic data, with no migration unless separately approved, read-only `GET` routes only, and no broker code. Slice 4.5 (real-data adapter) needs verified provider licensing and an owner decision. Approved quantitative engines, migrations and providers are unchanged.

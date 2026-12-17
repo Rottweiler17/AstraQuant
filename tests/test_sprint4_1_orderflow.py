@@ -4,6 +4,7 @@ Covers the price grid, aggressor classification (spec §3, ADR-008), footprint a
 (spec §5), delta and CVD (spec §6), and the Sprint 4 domain additions. Synthetic data only.
 """
 
+import itertools
 import random
 import re
 from dataclasses import replace
@@ -31,6 +32,7 @@ from backend.app.services.orderflow import (
     OrderEvent,
     OrderFlowInputError,
     OrderFlowTrade,
+    OrderFlowUnavailable,
     Quote,
     Reason,
     SessionSpec,
@@ -51,6 +53,7 @@ from backend.app.services.orderflow.grid import ratio_6dp
 
 ORDERFLOW_DIR = Path(__file__).resolve().parents[1] / "backend" / "app" / "services" / "orderflow"
 SYMBOL = "NIFTY-FUT-SYN"
+_ORDER_OFFSETS = itertools.count()
 # Synthetic session: deliberately not 09:15 IST, so a hard-coded open would be caught.
 S_START = datetime(2026, 1, 5, 4, 0, tzinfo=UTC)
 S_END = datetime(2026, 1, 5, 10, 0, tzinfo=UTC)
@@ -110,6 +113,7 @@ def order(
     price: int | None,
     **kw: object,
 ) -> OrderEvent:
+    kw.setdefault("record_offset", next(_ORDER_OFFSETS))
     return OrderEvent(oid, side, activity, raw, price, **kw)  # type: ignore[arg-type]
 
 
@@ -849,9 +853,9 @@ def test_normalize_trades_lots_and_exact_price() -> None:
 
 
 def test_normalize_trades_errors() -> None:
-    with pytest.raises(OrderFlowInputError, match="QTY_UNIT_UNKNOWN"):
+    with pytest.raises(OrderFlowUnavailable, match="QTY_UNIT_UNKNOWN"):
         normalize_trades([_rec()], quantity_unit=None, lot_size_for=lambda r: 1, is_synthetic=True)
-    with pytest.raises(OrderFlowInputError, match="NO_LOT_SIZE"):
+    with pytest.raises(OrderFlowUnavailable, match="NO_LOT_SIZE"):
         normalize_trades(
             [_rec()], quantity_unit="LOTS", lot_size_for=lambda r: None, is_synthetic=True
         )
@@ -929,7 +933,13 @@ def test_domain_exact_price_must_agree() -> None:
 
 
 def _orderflow_sources() -> list[tuple[Path, str]]:
-    return [(p, p.read_text(encoding="utf-8")) for p in sorted(ORDERFLOW_DIR.glob("*.py"))]
+    # Engine modules only: facade.py (slice 4.3) is the I/O and gate layer by design
+    # (SPRINT4_ARCHITECTURE §2) and has its own checks in test_sprint4_3_orderflow_api.py.
+    return [
+        (p, p.read_text(encoding="utf-8"))
+        for p in sorted(ORDERFLOW_DIR.glob("*.py"))
+        if p.name != "facade.py"
+    ]
 
 
 def test_no_hard_coded_session_open() -> None:
@@ -1198,3 +1208,114 @@ def test_s41_14_orders_from_another_session_date_are_ignored() -> None:
     assert _om([t], orders).trades[0].unknown_reason == Reason.MISSING_ORDER
     orders[1] = replace(orders[1], session_date=date(2026, 1, 5))
     assert _om([t], orders).trades[0].side == Side.BUY
+
+
+# --------------------------------------------------------------------------- review R3 (S41-15..19)
+
+DAY2 = session(date(2026, 1, 6), S_START + timedelta(days=1), S_END + timedelta(days=1))
+
+
+def test_s41_15_span_rejects_cut_short_earlier_session() -> None:
+    day1 = [ct(trade(10, 500, 3), Side.BUY), ct(trade(5 * 3600, 500, 4, offset=1), Side.BUY)]
+    cut = build_footprint(
+        ClassificationResult(tuple(day1)),
+        session=SESSION,
+        params=fp_params(),
+        window_end=S_START + timedelta(hours=1),
+    )
+    fp2 = _fp([ct(trade(10, 500, 1, base=S_START + timedelta(days=1)), Side.SELL)], DAY2)
+    with pytest.raises(OrderFlowInputError):
+        compute_cvd([cut, fp2], span_sessions=True, anchor=S_START)
+    full = _fp(day1)
+    res = compute_cvd([full, fp2], span_sessions=True, anchor=S_START)
+    first_d2 = next(p for p in res.points if p.session_date == date(2026, 1, 6))
+    assert first_d2.cvd == 7 - 1
+    # the requested (last) session may be cut short: an as-of series
+    cut2 = build_footprint(
+        ClassificationResult(tuple(day1)),
+        session=SESSION,
+        params=fp_params(),
+        window_end=S_START + timedelta(hours=1),
+    )
+    assert compute_cvd([cut2]).points[-1].cvd == 3
+
+
+def test_s41_16_anchor_rounding_past_session_end_is_rejected() -> None:
+    sess = replace(SESSION, regular_end_utc=S_START + timedelta(hours=6, minutes=3))
+    fp = _fp([ct(trade(10, 500), Side.BUY)], sess)
+    with pytest.raises(OrderFlowInputError):
+        compute_cvd([fp], anchor=S_START + timedelta(hours=6, minutes=1))
+
+
+def test_s41_17_sessions_before_the_anchor_do_not_affect_status() -> None:
+    gap = [(S_START + timedelta(minutes=1), None)]
+    day1_gap = build_footprint(
+        ClassificationResult((ct(trade(10, 500), Side.BUY),)),
+        session=SESSION,
+        params=fp_params(),
+        gaps=gap,
+    )
+    day1_empty = _fp([])
+    fp2 = _fp([ct(trade(10, 500, base=S_START + timedelta(days=1)), Side.SELL)], DAY2)
+    anchor = S_START + timedelta(days=1)
+    for day1 in (day1_gap, day1_empty):
+        res = compute_cvd([day1, fp2], span_sessions=True, anchor=anchor)
+        assert res.status == OFStatus.OK and res.points[0].cvd == -1
+        assert Reason.GAP not in res.reasons
+
+
+def test_s41_18_duplicate_order_event_keys_rejected() -> None:
+    t = trade(10, 500, buy_order_id="B1", sell_order_id="S1", raw=10_000)
+    orders = [
+        order("B1", Side.BUY, OrderActivity.ENTRY, 10_000, 500, record_offset=7),
+        order("S1", Side.SELL, OrderActivity.ENTRY, 10_000, 500, record_offset=7),
+    ]
+    with pytest.raises(OrderFlowInputError):
+        _om([t], orders)
+
+
+def test_s41_19_provenance_on_cvd_and_reproducible_footprint_parameters() -> None:
+    trades = [
+        ct(trade(10, 500, 6), Side.BUY, Method.INFERRED_QUOTE_RULE),
+        ct(trade(11, 500, 2, offset=1), Side.UNKNOWN),
+    ]
+    fp = _fp(trades)
+    assert fp.method_volumes == {"INFERRED_QUOTE_RULE": 6, "INFERRED_TICK_RULE": 2}
+    for key in ("session_date", "tick_minor", "lot_size", "gaps", "window", "classification"):
+        assert key in fp.parameters
+    res = compute_cvd([fp])
+    assert res.capability_tier == "L1"
+    assert res.inference_methods == {
+        "INFERRED_QUOTE_RULE": Decimal("0.750000"),
+        "INFERRED_TICK_RULE": Decimal("0.250000"),
+    }
+    assert res.unknown_share == Decimal("0.250000")
+    assert res.source_coverage["footprints_used"] == 1
+    assert res.source_coverage["trades_used"] == 2
+
+
+def test_s41_22_cvd_shares_use_one_scope_under_an_anchor() -> None:
+    trades = [
+        ct(trade(10, 500, 6), Side.BUY, Method.INFERRED_QUOTE_RULE),
+        ct(trade(11, 500, 2, offset=1), Side.UNKNOWN),
+        ct(trade(40 * 60, 500, 2, offset=2), Side.SELL, Method.INFERRED_QUOTE_RULE),
+    ]
+    res = compute_cvd([_fp(trades)], anchor=S_START + timedelta(minutes=30))
+    assert res.inference_methods == {
+        "INFERRED_QUOTE_RULE": Decimal("0.800000"),
+        "INFERRED_TICK_RULE": Decimal("0.200000"),
+    }
+    assert sum(res.inference_methods.values()) == 1
+    assert res.unknown_share == Decimal("0.200000")
+    assert res.points[0].cvd == 0 and res.points[-1].cvd == -2
+
+
+def test_s41_24_span_anchor_in_last_bar_of_earlier_session_rolls_to_next() -> None:
+    day1 = replace(SESSION, regular_end_utc=S_START + timedelta(hours=6, minutes=3))
+    fp1 = _fp([ct(trade(10, 500, 5), Side.BUY)], day1)
+    fp2 = _fp([ct(trade(10, 500, 2, base=S_START + timedelta(days=1)), Side.SELL)], DAY2)
+    res = compute_cvd(
+        [fp1, fp2], span_sessions=True, anchor=S_START + timedelta(hours=6, minutes=1)
+    )
+    assert res.points[0].session_date == date(2026, 1, 6) and res.points[0].cvd == -2
+    assert res.source_coverage["footprints_used"] == 1

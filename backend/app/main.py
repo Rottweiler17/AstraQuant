@@ -189,6 +189,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     )
 
     quant_prefix = f"{resolved_settings.api_v1_prefix}/quant"
+    orderflow_prefixes = (
+        f"{resolved_settings.api_v1_prefix}/orderflow",
+        f"{resolved_settings.api_v1_prefix}/volume-profile",
+    )
     # Added before CORS so CORS wraps it and also decorates the 422 it returns.
     app.add_middleware(
         QuantQueryLimitMiddleware,
@@ -204,6 +208,11 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     )
     # R15: added last, so it is the outermost user middleware and sees every /quant response.
     app.add_middleware(QuantNoStoreMiddleware, path_prefix=quant_prefix)
+    # Slice 4.3 (O-ARCH-1): the unchanged R15 middleware, outermost, also covers responses built
+    # outside the order-flow routes (405, 404, CORS preflight). The routes guard query size and
+    # sanitize errors themselves (backend/app/api/v1/orderflow.py).
+    for prefix in orderflow_prefixes:
+        app.add_middleware(QuantNoStoreMiddleware, path_prefix=prefix)
 
     @app.exception_handler(CapabilityError)
     async def handle_capability_error(_request: Request, exc: CapabilityError) -> JSONResponse:

@@ -86,6 +86,9 @@ class _OrderBookLog:
     """Per-order event history, sorted by (raw_time, stream, offset)."""
 
     def __init__(self, events: Sequence[OrderEvent]) -> None:
+        keys = [(e.raw_time, e.stream_id, e.record_offset) for e in events]
+        if len(set(keys)) != len(keys):  # S41-18: the order log needs unique stable keys too
+            raise OrderFlowInputError("duplicate order-event key (raw_time, stream, offset)")
         by_id: dict[str, list[OrderEvent]] = defaultdict(list)
         for ev in events:
             by_id[ev.order_id].append(ev)

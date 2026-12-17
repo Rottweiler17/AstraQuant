@@ -40,4 +40,39 @@ Gates: slice tests 107 passed; mypy and ruff clean. All eleven round-1 items wer
 
 Round 2 verdict: CONDITIONAL APPROVAL. The conditions (fix or track S41-12 and S41-13; record S41-14, the NO_AGGRESSOR_SOURCE extension, the 4.5 deferrals and the S41-07 span effect) have all been met: the fixes are in the code and the items are recorded here and in the handoff report. The round-2 fixes were not re-reviewed by a third round.
 
-Final container gates after the fixes: slice tests 110 passed; full suite 1088 passed; `ruff check .` clean; `mypy backend` clean (76 files).
+Container gates after the round-2 fixes: slice tests 110 passed; full suite 1088 passed; `ruff check .` clean; `mypy backend` clean (76 files).
+
+## Round 3 (Principal Architect close-out, under DEC-2026-12-17-DEL)
+
+Gates: full suite 1088 passed; slice tests 110 passed; ruff and mypy clean. S41-12, S41-13 and S41-14 re-reviewed against edge cases (anchor on a bar boundary, anchor in a later span session, duplicate keys across streams, dated and undated events, trades outside every session): all correct.
+Parquet deferral impact: the Parquet writer drops the seven DC-2/DC-5 fields silently, but nothing in 4.1 reads Parquet into the order-flow engines (no importer of `orderflow` outside the package; DuckDB returns aggregates), and `normalize_trades` fails closed on records without an offset. No hidden impact on 4.1.
+
+| ID | Severity | Finding | Disposition |
+|---|---|---|---|
+| S41-15 | MAJOR | An earlier session of a span cut short with `window_end` silently dropped its later bars (wrong CVD, status OK). | Fixed: every session of a span except the requested one must run to its session end. Test `test_s41_15_*`. |
+| S41-16 | MINOR | An anchor rounding up past the session end gave OK with no points. | Fixed: rejected with OrderFlowInputError. |
+| S41-17 | MINOR | Sessions ending before the anchor still set the status and reasons. | Fixed: they are left out of status, reasons, hash and coverage. |
+| S41-18 | MINOR | Duplicate order-event keys made PRICE_MISMATCH depend on input order. | Fixed: duplicate `(raw_time, stream, offset)` keys in the order log are rejected. |
+| S41-19 | MINOR | `CVDResult` lacked capability_tier, inference_methods, unknown_share, source_coverage; footprint parameters did not cover everything hashed. | Fixed: CVD carries all four (method shares from exact per-method volumes on each footprint); footprint `parameters` is the full hashed parameter set. |
+| S41-20 | MINOR | Parquet deferral impact not stated. | Recorded in the deferral register (handoff report §6), with the round-trip acceptance condition. |
+| S41-21 | MINOR | Handoff status and deferral fields out of date. | Updated: handoff report and TASKS.md show 4.1 technically accepted; deferrals carry reason, impact, owner, target and acceptance condition. |
+
+Round 3 decision: CONDITIONAL; C1 (S41-15) and C2 (records) blocked progression; C3 (S41-16..19) due before 4.3. All were completed in the same round, and the corrections were verified by a separate read-only QA reviewer (see below).
+
+## Round 4 (QA verification of the round-3 corrections)
+
+First QA pass: S41-15, S41-16, S41-18 verified; S41-17 partly verified; S41-19 not verified. New findings:
+
+| ID | Severity | Finding | Disposition |
+|---|---|---|---|
+| S41-22 | MAJOR | CVD method shares used whole-footprint numerators over a post-anchor denominator, so shares could exceed 1. | Fixed: one scope for every share (the whole footprints used). Test `test_s41_22_*`. |
+| S41-23 | MINOR | A footprint with no session times (NO_SESSION) in a span keeps the whole CVD UNAVAILABLE, even before the anchor. | Accepted residual (fail-closed). See the deferral register: the 4.3 facade passes only trading sessions to a span. |
+| S41-24 | MINOR | In a span, an anchor in the final partial bar of an earlier session was rejected instead of rolling to the next session. | Fixed: the active-session filter uses the anchor rounded up to each session's bar grid. Test `test_s41_24_*`. |
+
+Second QA pass: S41-22 and S41-24 verified (200 random two-session spans with random anchors and auction trades; shares and totals consistent). Remaining minors, accepted: 6-dp shares are rounded one by one, so they can sum to 0.999999 (spec §1 rule 1 rounds each ratio); the bar loop compares bar starts with the raw anchor, which is equivalent because bar starts lie on the grid.
+
+Gates after all corrections: full suite 1095 passed; slice tests 117 passed; ruff and mypy clean.
+
+## Principal Architect decision on slice 4.1
+
+**APPROVED (technical acceptance under DEC-2026-12-17-DEL).** Conditions C1 (S41-15) and C2 (records) are closed; C3 (S41-16..19) is closed, with S41-23 accepted as a fail-closed residual. Remaining items are deferrals with reason, impact, owner, target slice and acceptance condition in the handoff report. Slice 4.2 may begin. Reviews ran in the same session as the implementation (KNOWN_RISKS G-1).

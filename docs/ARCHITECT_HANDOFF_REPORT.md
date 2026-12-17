@@ -6,7 +6,145 @@ This document maintains a structured, copy-paste-ready engineering status report
 
 ---
 
-## Latest Report — Sprint 4 Slice 4.1: Order-Flow Engines on Synthetic Data
+## Latest Report — Sprint 4 Slice 4.3 Facade and Read-only API Technically Accepted
+
+```markdown
+# AstraQuant — Sprint 4 Slice 4.3 Report (Facade and Read-only GET API, Compute on Read, Synthetic Only)
+Date: 2026-12-17 (IST) | Phase: Sprint 4 | Status: SLICE 4.3 TECHNICALLY ACCEPTED (Principal Architect, DEC-2026-12-17-DEL); SLICE 4.4 NEXT; OWNER DECISION PENDING ON COMPUTE-ON-READ LATENCY (D-S4)
+No migration, real data, new dependency, provider or broker code. Approved engines unchanged except a hash-neutral fast path in models._canon (legacy-equivalence test). main.py changed only as approved by the owner (DEC-2026-12-17-OARCH1).
+
+## 1. Implemented
+- backend/app/services/orderflow/facade.py: instrument, source and capability-profile gates (VERIFIED profile in force on every session date used, same tier; trade capability for exact results), display entitlement on the venue-local date; point-in-time exchange sessions with the tick in force (flat rules, CE/PE→OPT fallback, FUTIDX monthly determination from 2025-04-15) and contract lot size (existing resolver with expiry cycle and date); data-quality gaps known at as_of (spec §6.4); BBO → engine Quote in exact minor units; OHLCV bars from the database for coarse profiles; orchestration of footprint, delta, session/anchored CVD (holiday and no-trade days left out and reported, effective anchor reported), exact and coarse profiles, and session levels (POC, VA, HVN/LVN, initial balance, value-area migration with status and reasons).
+- Ports with fail-closed defaults: ExactTradeStore → UNAVAILABLE CAPABILITY until slice 4.5 persists exact prices and lineage (nothing is built from Parquet); SourceDeclarations (quantity unit, OHLCV bar label) → none declared, so results are UNAVAILABLE QTY_UNIT_UNKNOWN / BAR_LABEL_UNKNOWN (these properties need a capability-profile column, i.e. a migration, not done under D-S4).
+- backend/app/api/v1/orderflow.py: GET /api/v1/orderflow/footprint, /delta, /cvd, /api/v1/volume-profile, /api/v1/volume-profile/levels. Route class: 8 KiB query guard, sanitized 422 envelopes (no submitted values), generic 500, 5 MB response limit, no-store headers. UNAVAILABLE results are HTTP 200 with spec §9 reasons; request errors 422 (naive/future/out-of-range times, inverted ranges, limits 45 days / 31 sessions, plain-decimal parameters only).
+- backend/app/main.py: registers the unchanged QuantNoStoreMiddleware for both new prefixes (owner decision). router.py: 2 includes.
+- scripts/benchmarks/orderflow_compute_on_read.py: latency measurement.
+
+## 2. Independent review (docs/reviews/SPRINT4_SLICE43_INDEPENDENT_REVIEW.md)
+Round 1: security REJECTED (S43-SEC-01 BLOCKER: exponent parameters such as ratio=1e100000000 stalled the server), quant/QA CONDITIONAL (anchor on excluded days, gaps after as_of, test gaps). All fixed or recorded. Round 2 (Principal Architect): CONDITIONAL with R2-01 MAJOR (late-recorded gap rows hidden), R2-02 MAJOR (profile data faults as 422), R2-03, R2-04; fixed and verified by the Principal Architect: APPROVED. Accepted residuals: S43-SEC-08 (resource existence before entitlement; single-owner app without authentication), S43-SEC-09 (global 500 handler covers /quant only; route class catches everything), S43-QA-06 (source-wide gap rows of any dataset flag trades; conservative).
+
+## 3. Tests and checks
+- Container: pytest 1294 passed (1153 earlier + 141 slice 4.3), 1 existing warning; ruff check clean; mypy backend clean (79 files). 7 golden JSON files (OK, DEGRADED and UNAVAILABLE envelopes).
+- Coverage (trace-based line measurement, no new dependency): services/orderflow and api/v1/orderflow.py 95.5 % (1220/1277 executable lines); facade 91.7 %, API 98.7 %.
+- Latency (engine path, one session, synthetic, container): about 37 s per million trades; 2 million trades ≈ 74 s against the 2 s budget (SPRINT4_ARCHITECTURE §3). Budget missed: owner decision requested (D-S4).
+- PC verification (scripts\verify_and_package.cmd): PC_VERIFY_43_PLACEHOLDER
+- Acceptance criteria §4 (4.3): GET only, 405 elsewhere, isolation test covers new routes: met. Sanitized envelopes: met. no-store on every response incl. 422/500/405/404/preflight: met. Query-size guard on new prefixes: met. Latency measured and reported, decision brought to the owner: met (decision pending). No migration 0013: met.
+
+## 4. Files changed in slice 4.3
+New: backend/app/services/orderflow/facade.py; backend/app/api/v1/orderflow.py; tests/test_sprint4_3_orderflow_api.py; tests/golden/sprint4_3/*.json (7); scripts/benchmarks/orderflow_compute_on_read.py; docs/reviews/SPRINT4_SLICE43_INDEPENDENT_REVIEW.md.
+Changed: backend/app/main.py (owner-approved registration); backend/app/api/v1/router.py; backend/app/services/orderflow/models.py (_canon fast path); tests/test_sprint4_1_orderflow.py (engine-purity scan excludes facade.py); docs/governance/DECISION_REGISTER.md (DEC-2026-12-17-OARCH1); docs/ARCHITECT_HANDOFF_REPORT.md; TASKS.md; README.md; for Zip.md.
+
+## 5. Deferral register (owner of each item = Implementation Lead of the target slice)
+| Item | Reason | Impact now | Target | Acceptance condition |
+|---|---|---|---|---|
+| Compute-on-read latency (≈37 s per million trades vs 2 s for 2 million) | Pure-Python exact engines; persistence needs migration 0013 (D-S4) | None on synthetic data; real NSE sessions would be slow | Owner decision before 4.5 | Owner decides persistence or budget; measured again on a licensed sample |
+| Parquet persistence of price_exact and the DC-2 lineage fields | Avoid changing approved storage code before real data exists | Default ExactTradeStore is UNAVAILABLE; nothing read from Parquet | 4.5 | Round-trip test keeps all 7 fields; a real ExactTradeStore replaces the default |
+| Quantity unit and OHLCV bar label on the capability profile | Needs a schema column (migration) | Default declarations make lot/label-dependent results UNAVAILABLE | 4.5 (with the adapter, owner decision on the migration) | Verified profile records both; facade reads them; tests |
+| OrderEvent.session_date set by the facade (re-deferred from 4.3) | Order-match is not wired: no exact L3 source; DC-3/DC-4 not approved | No order-log path exists | 4.5 | Facade sets it on every event; prior-day order → MISSING_ORDER test |
+| L3 exact prices | Depends on DC-3/DC-4 (not approved) | None | 4.5 | L3 record carries an exact price with validator and test |
+| TICK_MISMATCH (spec §4.2, S43-QA-12) | Needs contract-master snapshots of real contracts | Snapshot tick not compared | 4.5 | Reason code, comparison and test |
+| TIME_NOT_MONOTONIC, TICK_CHANGED_INTRADAY, §8 integrity checks | Need a real source layout | Codes defined, not emitted | 4.5 | Adapter emits them; tests on fixture files |
+| NO_AGGRESSOR_SOURCE reason (spec §9 extension) | Method NONE needs a reason (MS-15) | None | Next spec revision | Spec lists the code |
+| Residual S43-SEC-08: existence of symbols/sources visible before entitlement | No authentication in this single-owner app | Low | Accepted (Principal Architect) | Revisit when authentication is introduced |
+| Residual S43-SEC-09: global 500 handler covers /quant only | Further main.py change needs an owner decision | None today (route class catches all; tested) | Accepted (Principal Architect) | Revisit if routes are added outside OrderFlowRoute |
+| Residual S43-QA-06: source-wide gap rows of any dataset flag trade bars | Conservative reading of spec §6.4 | Possible over-flagging | Accepted (Principal Architect) | Revisit with real data-quality streams in 4.5 |
+Closed in 4.3: BBO→Quote, capability tier from the profile, NO_TRADES/NO_SESSION in CVD spans, OrderFlowUnavailable→UNAVAILABLE mapping, range validation, golden JSON, coverage decision (no pytest-cov; trace measurement 95.5 %).
+
+## 6. Next
+Slice 4.4: frontend panels (footprint, delta/CVD, volume profile) with capability, observed/inferred, fidelity, unknown share, calculation version and UNAVAILABLE/DEGRADED states. The Lightweight Charts dependency edits the protected frontend/package.json and lock file: owner unlock requested after the dependency, version and licence review. Owner decisions pending: D-S4 latency/persistence.
+```
+
+---
+
+## Archive — Sprint 4 Slice 4.2 Volume Profile Technically Accepted (superseded by the slice 4.3 report above)
+
+```markdown
+# AstraQuant — Sprint 4 Slice 4.2 Report (Volume Profile, Synthetic Only)
+Date: 2026-12-17 (IST) | Phase: Sprint 4 | Status: SLICE 4.2 TECHNICALLY ACCEPTED (Principal Architect, DEC-2026-12-17-DEL); SLICE 4.3 NEXT
+No migration, API route, real data, new dependency, provider or broker code. Approved slices and protected engines unchanged (3B SHA-256 pin test passes).
+
+## 1. Implemented
+backend/app/services/orderflow/profile.py (spec §7): EXACT_TICK profile from trade prints and INFERRED_COARSE profile from OHLCV bars; point of control with the P4 tie rules; value area by two-level expansion; HVN/LVN on the pinned integer GAUSS_V1 kernel with exact rationals (plateaus, prominence, nearest-rank percentiles, THIN_PROFILE and MIXED_TICK); lcm floor-bin grid across tick changes; developing profiles with no lookahead; initial balance (SHORT_SESSION, developing); value-area migration and POC shift in paise; OHLCV → engine bar conversion (bar label, lots, exact prices). Every result carries status, reasons, capability tier (L1 or OHLCV), coverage, parameters including session reference data, a SHA-256 input hash and calculation version orderflow-profile-4.2.0.
+Also: new reason codes in models.py; OrderFlowUnavailable(reason) for UNAVAILABLE causes found while converting inputs (QTY_UNIT_UNKNOWN, NO_LOT_SIZE, BAR_LABEL_UNKNOWN), used by normalize_trades too; input_hash takes the engine's calculation version.
+
+## 2. Independent review (docs/reviews/SPRINT4_SLICE42_INDEPENDENT_REVIEW.md)
+Round 1: CONDITIONAL. S42-01 MAJOR (later sessions leaked into developing profiles), S42-02 MAJOR (coarse tier labelled L1), S42-03..10 MINOR, S42-11..12 INFO. All fixed with tests. Round 2: all verified (300-seed no-lookahead probe); N1 MINOR (hash version) fixed afterwards. Decision: APPROVED.
+
+## 3. Tests and checks
+- Container: pytest 1153 passed (978 earlier + 117 slice 4.1 + 58 slice 4.2), 1 existing warning; ruff check clean; mypy backend clean (77 files).
+- PC verification (scripts\verify_and_package.cmd): not run separately for 4.2 (the owner was using the PC); covered by the combined run recorded in the slice 4.3 report above.
+- Acceptance criteria §3 (4.2): VA worked example and tie tests; HVN/LVN deterministic, thin profiles UNAVAILABLE; coarse allocation exact and labelled INFERRED_COARSE; developing profile no-lookahead property test: all met.
+
+## 4. Files changed since baseline by-agents cb50f53 (slices 4.1 and 4.2)
+New: backend/app/services/orderflow/{__init__,grid,models,classification,footprint,cvd,profile}.py; tests/test_sprint4_1_orderflow.py; tests/test_sprint4_2_volume_profile.py; docs/reviews/SPRINT4_SLICE41_INDEPENDENT_REVIEW.md; docs/reviews/SPRINT4_SLICE42_INDEPENDENT_REVIEW.md.
+Changed: backend/app/domain/enums.py and market_data.py (owner-unlocked DC-1, DC-2, DC-5); docs/governance/DECISION_REGISTER.md (owner decisions DEC-2026-12-17-S41 and DEC-2026-12-17-DEL); docs/ADR/008 (status Accepted); docs/ARCHITECT_HANDOFF_REPORT.md; TASKS.md; README.md; for Zip.md.
+
+## 5. Deferral register (owner of each item = Implementation Lead of the target slice)
+| Item | Reason | Impact now | Target | Acceptance condition |
+|---|---|---|---|---|
+| Parquet persistence of price_exact and the DC-2 lineage fields | Avoid changing approved storage code before real data exists | Writer drops the 7 fields silently; no current path reads them back | 4.5 | Round-trip test keeps all 7 fields; until then the 4.3 facade does not build order-flow inputs from Parquet |
+| L3 exact prices | Depends on DC-3/DC-4 (not approved) | None | 4.5 | L3 record carries an exact price with validator and test |
+| BBOQuoteRecord → engine Quote | No quote source yet | None | 4.3 | Facade converts via exact minor units; test |
+| OrderEvent.session_date set by the caller | Engine cannot infer the day from raw time | Undated events trusted to the trades' session | 4.3 | Facade sets it on every event; prior-day order → MISSING_ORDER test |
+| capability_tier from the source profile (footprint/CVD fixed at L1) | Tier comes from the verified capability profile | Results always say L1 (coarse: OHLCV) | 4.3 | Facade sets the tier from the profile; test per tier |
+| NO_TRADES / NO_SESSION inside a CVD span → UNAVAILABLE | Spec §9 fail-closed | Illiquid days break spans | 4.3 | Facade passes only trading sessions and reports per-date UNAVAILABLE; test |
+| OrderFlowUnavailable mapped to UNAVAILABLE results, not 422 | Engine raises; the API decides the response | None until the API exists | 4.3 | API test per reason |
+| Range validation (inverted range, as_of before range) | Engine returns NO_SESSION | None until the API exists | 4.3 | 422 at the API; test |
+| Golden JSON outputs (footprint, CVD, profile) | Output schema fixed by the 4.3 API contract | None | 4.3 | Golden files compared in tests |
+| Coverage measurement | pytest-cov would be a new dependency | Not measured | 4.3 | Decided in the 4.3 dependency review; if added, ≥95 % on orderflow |
+| NO_AGGRESSOR_SOURCE reason (spec §9 extension) | Method NONE needs a reason (MS-15) | None | Next spec revision | Spec lists the code |
+| TIME_NOT_MONOTONIC, TICK_CHANGED_INTRADAY, §8 integrity checks | Need a real source layout | Codes defined, not emitted | 4.5 | Adapter emits them; tests on fixture files |
+
+## 6. Next
+Slice 4.3: facade loading sessions, ticks and lot sizes point-in-time; capability and entitlement gates; persistence decision review (D-S4: compute on read, no migration 0013); read-only GET API with sanitized errors, no-store headers and the query-size guard; latency measured on a synthetic large session.
+```
+
+---
+
+## Archive — Sprint 4 Slice 4.1 Technically Accepted (Standing Delegation; superseded by the slice 4.2 report above)
+
+```markdown
+# AstraQuant — Sprint 4 Slice 4.1 Close-out Report
+Date: 2026-12-17 (IST) | Phase: Sprint 4 | Status: SLICE 4.1 TECHNICALLY ACCEPTED (Principal Architect, under DEC-2026-12-17-DEL); SLICE 4.2 STARTED
+No migration, API route, real data, new dependency, provider or broker code. Approved slices and protected engines unchanged.
+
+## 0. Input
+Owner message 2026-12-17 13:13 IST "Standing Engineering Delegation & Autonomous Sprint Execution Policy": routine engineering acceptance delegated to the agents; automatic progression through the approved roadmap; owner approval only at the listed boundaries. Recorded as DEC-2026-12-17-DEL in docs/governance/DECISION_REGISTER.md.
+
+## 1. Close-out review (docs/reviews/SPRINT4_SLICE41_INDEPENDENT_REVIEW.md, rounds 3–4)
+- Round 3 (Principal Architect): S41-12..14 re-reviewed and confirmed. New: S41-15 MAJOR (a span with a cut-short earlier session gave a wrong CVD with status OK), S41-16..19 MINOR (anchor past session end, excluded sessions affecting status, duplicate order-event keys, CVD provenance fields), S41-20..21 records. Decision CONDITIONAL; C1 and C2 blocked progression.
+- Corrections made; round 4 (QA) verified S41-15..18 and found S41-22 MAJOR (CVD method shares above 1 under an anchor), S41-23 MINOR, S41-24 MINOR. S41-22 and S41-24 fixed and verified by a second QA pass (200 randomized spans); S41-23 accepted as fail-closed.
+- Parquet exact-price deferral: no hidden impact on 4.1 (nothing reads Parquet into the order-flow engines; normalize_trades fails closed on records without an offset). Impact on later slices recorded below.
+- Principal Architect decision: APPROVED (technical acceptance). Slice 4.2 may begin.
+
+## 2. Tests and checks
+- Container: pytest 1095 passed (978 earlier + 117 slice 4.1), 1 existing warning; ruff check clean; mypy backend clean (76 files).
+- PC verification: not run separately for the 4.1 close-out (the owner was using the PC); covered by the combined run recorded in the slice 4.2 report above.
+
+## 3. Acceptance criteria (SPRINT4_ACCEPTANCE_CRITERIA.md, items applying to 4.1)
+All met: full suite, pin and isolation tests, ruff, mypy; no unapproved file changed; no broker code; no real data; spec reviewed before code; INFERRED_ORDER_MATCH never OBSERVED; every §3.2 UNKNOWN reason tested; §5.4 worked example; reconciliation property (seeded loops, not Hypothesis); bars aligned to sessions with no 09:15 constant; CVD reset, anchoring and gap propagation; status, reasons, provenance and hash.
+
+## 4. Deferral register (owner of each item = Implementation Lead of the target slice)
+| Item | Reason | Impact now | Target | Acceptance condition |
+|---|---|---|---|---|
+| Parquet persistence of price_exact and the DC-2 lineage fields | Avoid changing the approved storage code before real data exists | Writer drops the 7 fields silently; no 4.1 path reads them back | 4.5 | Round-trip test keeps all 7 fields; until then the 4.3 facade must not build order-flow inputs from Parquet |
+| L3 exact prices (DC-5 for L3 records) | L3 layout depends on DC-3/DC-4, not approved | None (no L3 data or engine use) | 4.5 | L3 record carries exact price with an agreement validator and test |
+| BBOQuoteRecord → engine Quote conversion | No quote source exists yet | None (engines take Quote directly) | 4.3 | Facade converts via exact minor units with a test |
+| OrderEvent.session_date set by the caller | Engine cannot infer a day from raw time | Undated events are trusted to belong to the trades' session | 4.3 | Facade sets session_date on every event; test that a prior-day order yields MISSING_ORDER |
+| capability_tier fixed at "L1" | Tier comes from the data source's capability profile | Results always say L1 | 4.3 | Facade sets the tier from the verified capability profile; test per tier |
+| NO_TRADES or NO_SESSION session inside a span makes the CVD UNAVAILABLE (S41-07, S41-23) | Spec §9 fail-closed | Illiquid days break spans | 4.3 | Facade passes only trading sessions to a span and reports per-date UNAVAILABLE; test |
+| NO_AGGRESSOR_SOURCE reason (extension of spec §9) | Needed so method NONE always has a reason (MS-15) | None | Next spec revision | Spec lists the code |
+| TIME_NOT_MONOTONIC, TICK_CHANGED_INTRADAY, source-integrity checks (§8) | Need a real source layout | Codes defined, never emitted | 4.5 | Adapter emits them with tests on fixture files |
+| Golden JSON outputs | Output schema is fixed only by the 4.3 API contract | None | 4.3 | Golden files for footprint and CVD responses, compared in tests |
+| Coverage measurement | pytest-cov is not a dependency (new dependency) | Coverage not measured | 4.3 | Decide with the 4.3 dependency review; if added, ≥95 % line coverage on orderflow |
+
+## 5. Next
+Slice 4.2: volume profile (EXACT_TICK and INFERRED_COARSE; POC, value area, HVN/LVN, initial balance) per spec §7, on synthetic fixtures.
+```
+
+---
+
+## Archive — Sprint 4 Slice 4.1: Order-Flow Engines on Synthetic Data (superseded by the close-out report above)
 
 ```markdown
 # AstraQuant — Sprint 4 Slice 4.1 Report (Order-Flow Engines, Synthetic Only)

@@ -22,6 +22,18 @@ class OrderFlowInputError(ValueError):
     """Invalid request or input (maps to HTTP 422 in slice 4.3)."""
 
 
+class OrderFlowUnavailable(Exception):  # noqa: N818 - a status, not a failure of the caller
+    """The source cannot support the computation; the result is UNAVAILABLE (spec §9).
+
+    Raised by input converters (unknown quantity unit, missing lot size, unknown bar label).
+    Slice 4.3 maps it to an ``UNAVAILABLE`` result with ``reason``, not to HTTP 422.
+    """
+
+    def __init__(self, reason: "Reason") -> None:
+        super().__init__(reason.value)
+        self.reason = reason
+
+
 class OFStatus(StrEnum):
     OK = "OK"
     DEGRADED = "DEGRADED"
@@ -40,6 +52,9 @@ class Reason(StrEnum):
     NOT_ENTITLED = "NOT_ENTITLED"
     CAPABILITY = "CAPABILITY"
     INCOMPLETE_SOURCE = "INCOMPLETE_SOURCE"
+    BAR_LABEL_UNKNOWN = "BAR_LABEL_UNKNOWN"  # coarse profile (spec §7.6)
+    MIXED_TICK = "MIXED_TICK"  # HVN/LVN only (spec §4.3)
+    THIN_PROFILE = "THIN_PROFILE"  # HVN/LVN only (spec §7.4)
     # DEGRADED
     OFF_TICK = "OFF_TICK"
     PRICE_NOT_EXACT = "PRICE_NOT_EXACT"
@@ -50,12 +65,18 @@ class Reason(StrEnum):
     TICK_CHANGED_INTRADAY = "TICK_CHANGED_INTRADAY"
     TIME_NOT_MONOTONIC = "TIME_NOT_MONOTONIC"
     STOP_ORDERS_UNDETECTABLE = "STOP_ORDERS_UNDETECTABLE"
+    TICK_SIZE_CHANGED = "TICK_SIZE_CHANGED"  # profile over several ticks (spec §4.3)
     # Informational
     PARTIAL_BAR = "PARTIAL_BAR"
     SESSION_BOUNDARY = "SESSION_BOUNDARY"
     LOT_SIZE_UNVERIFIED = "LOT_SIZE_UNVERIFIED"
     TICK_UNVERIFIED = "TICK_UNVERIFIED"
     PRICE_MISMATCH = "PRICE_MISMATCH"
+    LOT_SIZE_CHANGED = "LOT_SIZE_CHANGED"  # profile over several lot sizes (spec §4.4)
+    SHORT_SESSION = "SHORT_SESSION"  # initial balance (spec §7.5)
+    STRADDLING_BAR_EXCLUDED = "STRADDLING_BAR_EXCLUDED"  # coarse profile (spec §7.6)
+    BAR_SNAPPED = "BAR_SNAPPED"  # coarse profile (spec §7.6)
+    COARSE = "COARSE"  # HVN/LVN of a coarse profile (spec §7.6)
     # Per-trade unknown reasons
     AUCTION = "AUCTION"
     MISSING_ORDER = "MISSING_ORDER"
@@ -81,6 +102,7 @@ DEGRADING_REASONS = frozenset(
         Reason.TICK_CHANGED_INTRADAY,
         Reason.TIME_NOT_MONOTONIC,
         Reason.STOP_ORDERS_UNDETECTABLE,
+        Reason.TICK_SIZE_CHANGED,
     }
 )
 
@@ -209,11 +231,12 @@ def normalize_trades(
 ) -> tuple[list[OrderFlowTrade], set[Reason]]:
     """Convert canonical trade records to exact engine trades (spec §1 rules 2 and 4, §4.4).
 
-    Raises ``OrderFlowInputError`` when the quantity unit is unknown or a lot size is missing,
-    which the caller reports as UNAVAILABLE (``QTY_UNIT_UNKNOWN`` / ``NO_LOT_SIZE``).
+    Raises ``OrderFlowUnavailable`` when the quantity unit is unknown or a lot size is missing
+    (``QTY_UNIT_UNKNOWN`` / ``NO_LOT_SIZE``), and ``OrderFlowInputError`` when the stable key
+    is incomplete.
     """
     if quantity_unit not in ("LOTS", "UNITS"):
-        raise OrderFlowInputError(Reason.QTY_UNIT_UNKNOWN.value)
+        raise OrderFlowUnavailable(Reason.QTY_UNIT_UNKNOWN)
     flags: set[Reason] = set()
     out: list[OrderFlowTrade] = []
     has_raw = {rec.raw_exchange_time is not None for rec in records}
@@ -233,7 +256,7 @@ def normalize_trades(
         if quantity_unit == "LOTS":
             lot = lot_size_for(rec)
             if lot is None or lot <= 0:
-                raise OrderFlowInputError(Reason.NO_LOT_SIZE.value)
+                raise OrderFlowUnavailable(Reason.NO_LOT_SIZE)
             qty = rec.qty * lot
         offset = rec.record_offset if rec.record_offset is not None else rec.exchange_seq_id
         assert offset is not None
@@ -264,7 +287,18 @@ def normalize_trades(
     return out, flags
 
 
+_PLAIN_SCALARS = (int, str, bool, type(None))  # exact types only: StrEnum/IntEnum go below
+
+
 def _canon(value: object) -> object:
+    # Fast paths (slice 4.3 latency): exact plain types return unchanged, as in the last branch.
+    kind = type(value)
+    if kind in _PLAIN_SCALARS:
+        return value
+    if kind is dict:
+        return {str(k): _canon(v) for k, v in value.items()}  # type: ignore[attr-defined]
+    if kind is list:
+        return [_canon(v) for v in value]  # type: ignore[attr-defined]
     if isinstance(value, datetime):
         return (_utc(value, "timestamp") - _EPOCH) // _ONE_MICROSECOND
     if isinstance(value, date):
@@ -297,10 +331,15 @@ def trade_canonical(t: OrderFlowTrade) -> dict[str, object]:
     }
 
 
-def input_hash(kind: str, parameters: Mapping[str, object], data: object) -> str:
+def input_hash(
+    kind: str,
+    parameters: Mapping[str, object],
+    data: object,
+    calculation_version: str = CALCULATION_VERSION,
+) -> str:
     """SHA-256 of canonical UTF-8 JSON (sorted keys, no whitespace) of inputs and parameters."""
     payload = {
-        "calculation_version": CALCULATION_VERSION,
+        "calculation_version": calculation_version,
         "kind": kind,
         "data": _canon(data),
         "parameters": _canon(dict(parameters)),

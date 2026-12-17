@@ -117,6 +117,7 @@ class FootprintResult:
     bars: tuple[FootprintBar, ...]
     capability_tier: str = "L1"
     inference_methods: dict[str, Decimal] = field(default_factory=dict)
+    method_volumes: dict[str, int] = field(default_factory=dict)
     unknown_share: Decimal | None = None
     source_coverage: dict[str, int] = field(default_factory=dict)
     parameters: dict[str, object] = field(default_factory=dict)
@@ -360,13 +361,14 @@ def build_footprint(
         tick_minor=tick,
         bars=tuple(bars),
         inference_methods=shares,
+        method_volumes=dict(sorted(by_method.items())),
         unknown_share=ratio_6dp(unknown, total),
         source_coverage={
             "trades_input": len(classified.trades),
             "trades_used": len(ordered),
             "trades_excluded_auction": excluded_auction,
         },
-        parameters=params.as_dict() | {"classification": classified.parameters},
+        parameters=prm,  # everything the hash covers except the trade data (S41-19)
         input_hash=input_hash("footprint", prm, data),
         is_synthetic=all(ct.trade.is_synthetic for ct in ordered),
     )
