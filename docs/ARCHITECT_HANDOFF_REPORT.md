@@ -6,7 +6,99 @@ This document maintains a structured, copy-paste-ready engineering status report
 
 ---
 
-## Latest Report — Repository Audit, Governance Review and Sprint 4 Preparation (Documentation and Governance Only)
+## Latest Report — Sprint 4 Slice 4.1: Order-Flow Engines on Synthetic Data
+
+```markdown
+# AstraQuant — Sprint 4 Slice 4.1 Report (Order-Flow Engines, Synthetic Only)
+Date: 2026-12-17 (IST) | Phase: Sprint 4, slice 4.1 | Status: STOPPED — SLICE 4.1 DELIVERED; AWAITING OWNER REVIEW
+Authorized by: DEC-2026-12-17-S41 (owner, 2026-12-17). No DB migration, API route, real data, new dependency, provider or broker code. Approved slices and protected engine files (quant.py, analytics.py, risk.py) not touched.
+
+## 0. Input and baseline
+Owner decision 2026-12-17 10:45 IST: "Approve all, start 4.1" (GOV-1 approved, branch protection confirmed, math spec rev 3, P1–P9, ADR-008, DC-1, DC-2, DC-5, slice 4.1 authorized). Baseline: by-agents cb50f53.
+
+## 1. Decisions recorded
+docs/governance/DECISION_REGISTER.md: GOV-1 → Decided; new entry DEC-2026-12-17-S41; current gate = slice 4.1 only. docs/ADR/008: Accepted. Not decided: DC-3, DC-4, slices 4.2–4.5, NSE purchase.
+
+## 2. Domain changes (owner unlock for DC-1, DC-2 and DC-5 only; all additive)
+- enums.py: AggressorInferenceMethod.INFERRED_ORDER_MATCH and NONE.
+- market_data.py: TickTradeRecord optional price_exact, buy_order_id, sell_order_id, unknown_reason (spec §9 codes only), raw_exchange_time, source_stream_id, record_offset; validators: exact price agrees with price; INFERRED_ORDER_MATCH is always inferred (never OBSERVED); NONE means UNKNOWN and not inferred; unknown_reason only with UNKNOWN. BBOQuoteRecord optional bid_px_exact and ask_px_exact.
+- Existing producers and records are unchanged (all earlier tests pass).
+
+## 3. Engines (new package backend/app/services/orderflow/, pure functions, calculation_version orderflow-4.1.0)
+- grid.py: exact paise via Decimal(repr(float(p))), level and off-tick rounding half-even, 6-dp half-even ratios.
+- models.py: SessionSpec (caller-supplied reference data; DB loading is the 4.3 facade's job), OrderFlowTrade, OrderEvent (optional session_date), Quote, statuses and reason codes, normalize_trades (fails closed on unknown quantity unit, missing lot size or incomplete stable key), canonical SHA-256 input hash.
+- classification.py: OBSERVED (only with a verified native flag) > INFERRED_ORDER_MATCH (trigger-event rule, ADR-008) > quote rule / Lee-Ready > tick rule; no fall-through; reason precedence AUCTION > SEQUENCE_UNCERTAIN > MISSING_ORDER > SPREAD_ORDER > STOP_ORDER; STOP_ORDERS_UNDETECTABLE for layouts without a stop flag; PRICE_MISMATCH informational; point-in-time order and quote use.
+- footprint.py: bars aligned to the session start (no hard-coded 09:15), empty and partial bars, diagonal imbalances by cross-multiplication, stacked imbalances, HIGH_UNKNOWN_SHARE, GAP, OFF_TICK, PRICE_NOT_EXACT, method shares, coverage, parameters (incl. classification parameters) and input hash.
+- cvd.py: bar delta and ratio, session CVD with cumulative unknown, anchored CVD (anchor rounded up to the bar grid; earlier-session anchor without span rejected), span with SESSION_BOUNDARY, CVD_AFTER_GAP, divergence flag (statistical, null on unusable look-back).
+
+## 4. Tests and checks
+- New tests/test_sprint4_1_orderflow.py: 110 tests (worked example, all classification reasons, quote table, tick rule, exact prices incl. numpy, UNAVAILABLE cases, CVD rules, seeded reconciliation and permutation-invariance loops, whole-tick shift invariance, domain validators, static guards: no 09:15 constant, no I/O or broker imports, no float price arithmetic).
+- Container (Linux): pytest 1088 passed (978 earlier + 110 new), 1 existing warning; ruff check clean; mypy backend clean (76 files); new files ruff-formatted only.
+- PC verification (scripts\verify_and_package.cmd): run 2026-12-17 12:25:40–12:30:47 IST, all 23 steps exit 0. pytest 1088 passed, 1 warning (existing httpx deprecation), 146.25 s. ruff check: All checks passed. mypy backend: no issues in 76 files. npm typecheck and lint: pass. Vitest: 19 passed. next build: 9/9 pages. Alembic head and fresh-DB upgrade/downgrade/re-apply checks: exit 0. Zip built by the script: AstraQuant_Sprint4_Slice41.zip, 233 entries, 0 forbidden (rebuilt by package_only.cmd after this report was updated).
+
+## 5. Independent review
+docs/reviews/SPRINT4_SLICE41_INDEPENDENT_REVIEW.md. Round 1: CONDITIONAL APPROVAL, S41-01 MAJOR (session CVD start) and S41-02..S41-11 MINOR/INFO. Round 2 verification: all round-1 items verified or accepted residual; S41-12..S41-14 MINOR, fixed afterwards (not re-reviewed by a third round).
+
+## 6. Known limitations and deferrals (please note)
+- DC-5 is partly implemented: exact prices are carried on the canonical records and in the engines, but the Parquet store does not yet persist price_exact or the lineage fields (deferred to 4.5, to avoid touching approved storage code). L3 exact prices and BBO-to-Quote conversion also 4.5.
+- An OrderEvent without session_date is trusted to belong to the trades' session; the 4.3 facade must set it.
+- capability_tier is fixed at "L1" until the 4.3 facade sets it from the data source.
+- A session with no trades is UNAVAILABLE (spec §9), so a span containing one is UNAVAILABLE.
+- NO_AGGRESSOR_SOURCE is an extension of the spec §9 per-trade list (pairs with method NONE).
+- TIME_NOT_MONOTONIC, TICK_CHANGED_INTRADAY and source-integrity checks belong to the 4.5 adapter; golden JSON outputs and a coverage measurement are not done (pytest-cov is not a dependency).
+- Reviews ran in the same session as the implementation (KNOWN_RISKS G-1).
+
+## 7. Owner decisions requested
+1. Approve slice 4.1 (or request corrections).
+2. Accept the deferrals in §6 (notably DC-5 Parquet persistence to 4.5).
+3. Authorize slice 4.2 (volume profile: POC, value area, HVN/LVN, coarse profile) when ready.
+
+## 8. Requested Next Step
+STOP. Slice 4.1 delivered. Waiting for the owner's review; slice 4.2 not started.
+```
+
+---
+
+## Archive — PC Verification after the .claude Install, and Independent Review of the Sprint 4 Math Spec (Documentation Only; superseded by the slice 4.1 report above)
+
+```markdown
+# AstraQuant — PC Verification and Sprint 4 Math Spec Review Report
+Date: 2026-12-17 (IST) | Phase: Sprint 3B closed; Sprint 4 not authorized | Status: STOPPED — WAITING FOR OWNER DECISIONS
+No product code, schema, migration, route, dependency, provider, approved document or approved quantitative engine was changed. Sprint 4 implementation has not begun. No broker execution.
+
+## 0. Input and baseline
+Owner message 2026-12-17 00:12 IST: INSTALL.cmd has been run; continue, verify, then proceed step by step.
+Baseline: by-agents cb50f53 (owner commits 239b74d and cb50f53 added the audit, reviews, Sprint 4 documents and the agent files). .claude/ present with the 7 agents and settings.json.
+
+## 1. PC verification (scripts\verify_and_package.cmd, run 2026-12-17 00:15:08–00:20:14 IST)
+All 23 steps exit 0. pytest 978 passed, 1 warning (671 product + 307 governance), 152.58 s. ruff check: All checks passed. mypy backend: no issues in 70 files. npm typecheck, lint: pass. Vitest: 19 passed. next build: 9/9 pages. Alembic head and fresh-DB upgrade/downgrade/re-apply checks: exit 0. Zip built by the script: AstraQuant_Audit_Governance_Review_Sprint4_Prep.zip, 222 entries, 0 forbidden.
+This also covers the non-interactive part of the PA-05 smoke test (agent and settings tests pass on the PC). Not done: a live Claude Code session exercising the hook and /agents.
+
+## 2. Independent review of SPRINT4_ORDERFLOW_MATHEMATICAL_SPECIFICATION.md (D-S3)
+Three rounds by read-only reviewer subagents (quant-reviewer and market-data-reviewer roles; same session as the implementer, so not fully independent, KNOWN_RISKS G-1):
+- Round 1 (docs/reviews/SPRINT4_MATH_SPEC_INDEPENDENT_REVIEW_R1.md): worked examples confirmed; MS-01..MS-05 MAJOR (aggressor entry at trade time treated as missing; stop orders silently wrong; float prices lose a paise; gcd grid breaks imbalances; FUTIDX tick by intraday level instead of the monthly determination), MS-06..MS-14 MODERATE, MS-15..MS-16 MINOR.
+- Revision 2 fixed them (trigger-event classification rule, exact price boundary and DC-5, tick-in-force imbalances and lcm profile grid, monthly FUTIDX determination, integer Gaussian kernel, full HVN/LVN algorithm, OHLCV bar label, quote decision table, empty bars, stable key and canonical hash, L1 tier declaration, gap and integrity rules, sessions/IB/anchors, contract-specific lot size).
+- Round 2 (…_R2.md): 11 verified, 5 partial; MS-17, MS-18 MODERATE and MS-19..MS-28 MINOR. Revision 3 fixed them (GAUSS_V1 table printed, prominence with empty walks, reason precedence, stop-order flag restored).
+- Round 3 diff check (…_R3.md): all round-2 items verified; MS-29..MS-31 MINOR fixed afterwards (LVN example value 41.3721, stop flag for all layouts without a stop indicator, coarse high floor snapping); these three were not re-checked by the reviewer.
+- Recommendation: CONDITIONAL APPROVAL as the basis for slices 4.1–4.2. No blocking spec items remain for 4.1.
+Also updated to match: docs/ADR/008 (Proposed), SPRINT4_ARCHITECTURE.md (DC-1 adds NONE; DC-2 lineage fields; new DC-5 exact prices).
+
+## 3. Owner decisions requested
+1. Approve GOV-1 (Principal Architect: CONDITIONAL APPROVAL; conditions: branch protection confirmed, clean-checkout verification adopted, PA-23 accepted, G-2 read).
+2. Confirm remote branch protection on main, development, Claude-version, by-agents.
+3. Approve the math spec revision 3 and decide P1–P9.
+4. Approve domain changes DC-1 (INFERRED_ORDER_MATCH, NONE), DC-2 (lineage fields), DC-5 (exact prices) for slice 4.1; DC-3, DC-4 later with 4.5. backend/app/domain/ is protected and needs an owner unlock.
+5. Decide ADR-008.
+6. Authorize Sprint 4 slice 4.1 (synthetic data only, no persistence, no API).
+7. Send the NSE licence questions (SPRINT4_PROVIDER_EVALUATION.md §6) before any purchase.
+
+## 4. Requested Next Step
+STOP. Waiting for the owner's decisions. Sprint 4 implementation has not started.
+```
+
+---
+
+## Archive — Repository Audit, Governance Review and Sprint 4 Preparation (Documentation and Governance Only; superseded by the report above)
 
 ```markdown
 # AstraQuant — Audit, Governance Review and Sprint 4 Preparation Report

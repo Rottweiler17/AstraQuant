@@ -1,7 +1,7 @@
 # TASKS.md — AstraQuant Implementation Roadmap & Sprint Tracker
 
 **Current Phase:** Sprint 3B — Slices 3B.1–3B.4 **APPROVED and CLOSED** (3B.4 after correction R12); Slice 3B.5 (read-only `/api/v1/quant` API + `/quant` terminal view) **APPROVED and CLOSED** by the project owner (decision D1, 2026-12-16), including corrections R13, R14 and R15. Owner decisions D1–D5 and D-S1–D-S6 recorded in [docs/governance/DECISION_REGISTER.md](docs/governance/DECISION_REGISTER.md) (moved from `docs/DECISION_REGISTER.md`)  
-**Gate Status:** **STOPPED — AUDIT, GOVERNANCE REVIEW AND SPRINT 4 PREPARATION DELIVERED; AWAITING OWNER DECISIONS (GOV-1, OD-1–OD-13)** *(Sprint 4 implementation is NOT authorized; its slicing 4.1–4.5 is accepted (D-S6) but not started. No real RBI/FBIL rate ingestion. No live broker integration or execution. No ML/agentic research.)*  
+**Gate Status:** **STOPPED — SPRINT 4 SLICE 4.1 (ORDER-FLOW ENGINES, SYNTHETIC ONLY) DELIVERED; AWAITING OWNER REVIEW** *(GOV-1 approved and slice 4.1 authorized by DEC-2026-12-17-S41. Slices 4.2–4.5 NOT authorized. No migration, API route, real data or new dependency. No real RBI/FBIL rate ingestion. No live broker integration or execution. No ML/agentic research.)*  
 **Authoritative Architecture:** [docs/MASTER_ARCHITECTURE.md](docs/MASTER_ARCHITECTURE.md)
 
 ---
@@ -182,7 +182,8 @@
 
 - [x] Repository audit and reconciliation → `docs/REPOSITORY_AUDIT_AND_RECONCILIATION_2026-12-16.md` (owner decisions OD-1–OD-13).
 - [x] Sprint 4 architecture, data requirements, order-flow mathematical specification (draft for independent review, D-S3), test strategy, provider evaluation (NSE FAO, evaluation only), acceptance criteria → `docs/SPRINT4_*.md`; proposed ADR-008 (order-match aggressor, D-S2).
-- [ ] **GATE:** Independent review of `SPRINT4_ORDERFLOW_MATHEMATICAL_SPECIFICATION.md` (D-S3).
+- [x] PC verification after the `.claude` install (2026-12-17 00:15–00:20 IST): all 23 steps exit 0; pytest 978 passed; Vitest 19 passed.
+- [x] Independent review of `SPRINT4_ORDERFLOW_MATHEMATICAL_SPECIFICATION.md` (D-S3): three rounds (`docs/reviews/SPRINT4_MATH_SPEC_INDEPENDENT_REVIEW_R1–R3.md`), spec now revision 3; recommendation CONDITIONAL APPROVAL (owner decisions P1–P9, DC-1–DC-5; NSE items UNVERIFIED until a licensed sample).
 - [ ] **GATE:** Owner decisions OD-1–OD-13; Sprint 4 implementation not authorized.
 
 ---
@@ -191,8 +192,8 @@
 
 ### Sprint 4: Order-Flow Core (`L1`+) — Footprint, Volume Profile & Delta/CVD
 *(Depends on: Sprint 2 & Sprint 3; tick-exact mode gated to verified `L1`+ data)*
-*(Slicing accepted 2026-12-16, decision D-S6; implementation NOT authorized. See `docs/SPRINT4_ARCHITECTURE_AND_DATA_READINESS.md` and `docs/governance/DECISION_REGISTER.md`.)*
-- [ ] 4.1 `SPRINT4_ORDERFLOW_MATHEMATICAL_SPECIFICATION.md` (independently reviewed before any engine code, D-S3), then aggressor classification (`BUY`/`SELL`/`UNKNOWN` preserved; order-match-derived side labelled `INFERRED` with its own method, never `OBSERVED`, D-S2), footprint, delta and CVD engines on synthetic fixtures
+*(Slicing accepted 2026-12-16, decision D-S6; slice 4.1 authorized 2026-12-17 (DEC-2026-12-17-S41), 4.2–4.5 NOT authorized. See `docs/SPRINT4_ARCHITECTURE_AND_DATA_READINESS.md` and `docs/governance/DECISION_REGISTER.md`.)*
+- [x] 4.1 Math spec reviewed (rev 3, approved) and engines delivered 2026-12-17 on synthetic fixtures: aggressor classification (order-match `INFERRED_ORDER_MATCH`, never `OBSERVED`), footprint and imbalances, delta and CVD → `backend/app/services/orderflow/`, 110 tests, review `docs/reviews/SPRINT4_SLICE41_INDEPENDENT_REVIEW.md`. Awaiting owner review. Deferred to 4.5: Parquet persistence of exact prices and lineage fields.
 - [ ] 4.2 Volume profile engine (`POC`/`VAH`/`VAL`/`HVN`/`LVN`; `EXACT_TICK` and `INFERRED_COARSE`)
 - [ ] 4.3 Persistence decision review + read-only API; results computed on read, no migration `0013` unless separately approved (D-S4)
 - [ ] 4.4 Frontend with TradingView Lightweight Charts (dependency, version and licence reviewed first, D-S5)

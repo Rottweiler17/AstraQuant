@@ -55,6 +55,11 @@ class AggressorInferenceMethod(StrEnum):
     INFERRED_QUOTE_RULE = "INFERRED_QUOTE_RULE"
     INFERRED_LEE_READY = "INFERRED_LEE_READY"
     INFERRED_TICK_RULE = "INFERRED_TICK_RULE"
+    # Sprint 4 (DEC-2026-12-17-S41, DC-1; ADR-008): aggressor inferred from exchange order-match
+    # data. Always INFERRED, never OBSERVED (D-S2).
+    INFERRED_ORDER_MATCH = "INFERRED_ORDER_MATCH"
+    # No aggressor source applied to the trade; its side is always UNKNOWN.
+    NONE = "NONE"
 
 
 class EntitlementVerificationStatus(StrEnum):

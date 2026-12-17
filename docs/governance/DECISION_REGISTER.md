@@ -22,7 +22,8 @@
 | D-S4 | 2026-12-16 | Compute derived order-flow results on read; no migration `0013` in the initial Sprint 4 slices | Decided |
 | D-S5 | 2026-12-16 | Lightweight Charts approved for the Sprint 4 frontend slice, subject to dependency, version and licence review | Decided |
 | D-S6 | 2026-12-16 | Sprint 4 slicing 4.1–4.5 accepted | Decided |
-| GOV-1 | 2026-12-16 | Multi-agent engineering governance (agents, governance docs, hooks) | **Proposed — awaiting owner approval** |
+| GOV-1 | 2026-12-16 | Multi-agent engineering governance (agents, governance docs, hooks) | Decided (owner, 2026-12-17) |
+| DEC-2026-12-17-S41 | 2026-12-17 | Sprint 4 math spec revision 3, P1–P9, ADR-008, domain changes DC-1/DC-2/DC-5 approved; slice 4.1 authorized (synthetic data only) | Decided (owner) |
 
 Source for D1–D5 and D-S1–D-S6: owner message "AstraQuant — Owner Decision Resolution", 2026-12-16, responding to `PRODUCT_VISION_RECONCILIATION.md` and `SPRINT4_ARCHITECTURE_AND_DATA_READINESS.md`.
 
@@ -91,12 +92,21 @@ Source for D1–D5 and D-S1–D-S6: owner message "AstraQuant — Owner Decision
 ### GOV-1 — Multi-agent engineering governance
 - **Source:** owner message "AstraQuant — Multi-Agent Engineering Governance Setup", 2026-12-16.
 - **Proposed content:** seven Claude Code agents in `.claude/agents/` (principal-architect, implementation-lead, quant-reviewer, market-data-reviewer, security-reviewer, qa-reviewer, frontend-reviewer); governance documents in `docs/governance/`; the Claude Code PreToolUse guard (`.claude/settings.json`, `scripts/governance/claude_pre_tool_guard.py`); git hooks in `.githooks/`; the protected-paths list `scripts/governance/protected_paths.txt`; `CLAUDE.md`.
-- **Status:** PROPOSED. Agents may recommend but cannot authorize; this entry becomes binding only when the owner records approval here.
+- **Status:** **DECIDED — APPROVED by the owner on 2026-12-17** (decision card "Approve the governance setup and start Sprint 4 slice 4.1?", option "Approve all, start 4.1"). The approval covers the Principal Architect's conditions: the owner confirmed remote branch protection on `main`, `development`, `Claude-version`, `by-agents` as part of that option; PC verification after the `.claude` install passed (2026-12-17 00:15–00:20 IST, 23/23 steps); PA-23 accepted as fixed; KNOWN_RISKS G-2 accepted.
 - **Owner actions to activate:** approve GOV-1; run `git config core.hooksPath .githooks`; trust the folder in Claude Code; optionally tag the approved baseline (see `AGENT_GOVERNANCE.md` §8.1).
 - **Not changed:** approved engines, migrations, providers, ADR files, Sprint 4 status.
 - **Principal Architect review (recommendation only, not an approval):** four read-only rounds, recorded in `docs/governance/reviews/` (initial review, verification rounds 1–4) and summarised in `GOV-1_CORRECTIONS_AND_VERIFICATION.md`. Final recommendation: CONDITIONAL APPROVAL, with conditions: (1) owner confirms remote branch protection and the clean-checkout verify step; (2) owner runs the PA-05 smoke test on the PC; (3) owner accepts or re-verifies PA-23 (fixed after round 4); (4) owner reads the corrected KNOWN_RISKS G-2.
 
+### DEC-2026-12-17-S41 — Sprint 4 specification approval and slice 4.1 authorization
+- **Source:** owner decision card, 2026-12-17 05:15 UTC, option "Approve all, start 4.1". The option text read: approve the governance setup, the math spec rev 3, ADR-008 and DC-1/DC-2/DC-5, then build slice 4.1 on synthetic data only. The accompanying message stated that it also confirms branch protection on the four branches.
+- **Decided:**
+  - `SPRINT4_ORDERFLOW_MATHEMATICAL_SPECIFICATION.md` revision 3 is approved as the implementation basis for slices 4.1–4.2 (D-S3 satisfied; reviews in `docs/reviews/`). Proposals P1–P9 are accepted.
+  - ADR-008 (aggressor classification from order match) is accepted.
+  - Domain changes approved: DC-1 (`INFERRED_ORDER_MATCH` and `NONE` in `AggressorInferenceMethod`), DC-2 (trade lineage fields), DC-5 (exact prices). This is the owner unlock of `backend/app/domain/` for these changes only.
+  - Slice 4.1 is authorized: price grid, classification, footprint, imbalances, delta and CVD engines on synthetic fixtures. No database migration, no API route, no real data, no new dependency, no broker code.
+- **Not decided:** DC-3, DC-4 (slice 4.5); slices 4.2–4.5; NSE purchase (D-S1 still applies).
+
 ---
 
 ## Current gate
-Sprint 4 implementation is **not authorized**. The multi-agent governance setup (GOV-1) has been delivered and awaits owner approval; work stays stopped until the owner approves GOV-1 and formally authorizes Sprint 4 (starting at governance step 1). Approved quantitative engines, migrations and providers are unchanged.
+GOV-1 is approved. **Only Sprint 4 slice 4.1 is authorized** (DEC-2026-12-17-S41), on synthetic data, with no migration, API, real data, new dependency or broker code. Slices 4.2–4.5 need separate owner authorization. Approved quantitative engines, migrations and providers are unchanged.

@@ -28,6 +28,25 @@ class DataQualityFlag(IntFlag):
     OFF_TICK = 1 << 6
 
 
+# Per-trade unknown reasons allowed on canonical records (Sprint 4 math spec §9, DC-2).
+TRADE_UNKNOWN_REASONS = frozenset(
+    {
+        "AUCTION",
+        "MISSING_ORDER",
+        "STOP_ORDER",
+        "SPREAD_ORDER",
+        "TIE",
+        "NO_TRIGGER_EVENT",
+        "SEQUENCE_UNCERTAIN",
+        "STALE_QUOTE",
+        "ONE_SIDED_QUOTE",
+        "CROSSED_BOOK",
+        "ZERO_TICK_START",
+        "NO_AGGRESSOR_SOURCE",
+    }
+)
+
+
 def _ensure_utc(dt: datetime) -> datetime:
     if dt.tzinfo is None:
         raise ValueError("Timestamps must be timezone-aware UTC datetimes")
@@ -133,6 +152,16 @@ class TickTradeRecord(BaseModel):
     source_id: UUID
     raw_source_ref: str | None = Field(default=None, max_length=256)
     quality_flags: int = Field(default=0, ge=0)
+    # Sprint 4 additions (DEC-2026-12-17-S41). All optional, so existing producers are unchanged.
+    # DC-5: exact price; when present it must agree with the float ``price``.
+    price_exact: Decimal | None = Field(default=None, gt=Decimal("0"))
+    # DC-2: order-match lineage and a stable ordering key for sources without sequence numbers.
+    buy_order_id: str | None = Field(default=None, min_length=1, max_length=128)
+    sell_order_id: str | None = Field(default=None, min_length=1, max_length=128)
+    unknown_reason: str | None = Field(default=None, min_length=1, max_length=64)
+    raw_exchange_time: int | None = Field(default=None, ge=0)
+    source_stream_id: str | None = Field(default=None, min_length=1, max_length=64)
+    record_offset: int | None = Field(default=None, ge=0)
 
     @field_validator("ts_exchange_utc", "ts_receipt_utc")
     @classmethod
@@ -140,7 +169,27 @@ class TickTradeRecord(BaseModel):
         return _ensure_utc(value) if value is not None else None
 
     @model_validator(mode="after")
+    def validate_exact_price(self) -> "TickTradeRecord":
+        if self.price_exact is not None and float(self.price_exact) != self.price:
+            raise ValueError("price_exact must agree with price")
+        return self
+
+    @model_validator(mode="after")
     def validate_aggressor_provenance(self) -> "TickTradeRecord":
+        if self.unknown_reason is not None and self.unknown_reason not in TRADE_UNKNOWN_REASONS:
+            raise ValueError("unknown_reason must be one of the spec §9 codes")
+        if self.unknown_reason is not None and (
+            self.aggressor_side != AggressorClassification.UNKNOWN
+        ):
+            raise ValueError("unknown_reason is only allowed for UNKNOWN aggressor side")
+        if self.classification_method == AggressorInferenceMethod.NONE and (
+            self.aggressor_side != AggressorClassification.UNKNOWN or self.aggressor_is_inferred
+        ):
+            raise ValueError("classification_method NONE requires UNKNOWN side, not inferred")
+        if self.classification_method == AggressorInferenceMethod.INFERRED_ORDER_MATCH and (
+            not self.aggressor_is_inferred
+        ):
+            raise ValueError("INFERRED_ORDER_MATCH is always inferred, never observed (D-S2)")
         if self.aggressor_side == AggressorClassification.UNKNOWN:
             return self
         if not self.aggressor_is_inferred and (
@@ -174,11 +223,22 @@ class BBOQuoteRecord(BaseModel):
     source_id: UUID
     raw_source_ref: str | None = Field(default=None, max_length=256)
     quality_flags: int = Field(default=0, ge=0)
+    # DC-5 (DEC-2026-12-17-S41): optional exact prices; when present they must agree.
+    bid_px_exact: Decimal | None = Field(default=None, gt=Decimal("0"))
+    ask_px_exact: Decimal | None = Field(default=None, gt=Decimal("0"))
 
     @field_validator("ts_exchange_utc", "ts_receipt_utc")
     @classmethod
     def validate_utc(cls, value: datetime | None) -> datetime | None:
         return _ensure_utc(value) if value is not None else None
+
+    @model_validator(mode="after")
+    def validate_exact_prices(self) -> "BBOQuoteRecord":
+        if self.bid_px_exact is not None and float(self.bid_px_exact) != self.bid_px:
+            raise ValueError("bid_px_exact must agree with bid_px")
+        if self.ask_px_exact is not None and float(self.ask_px_exact) != self.ask_px:
+            raise ValueError("ask_px_exact must agree with ask_px")
+        return self
 
 
 class L2DepthSnapshotRecord(BaseModel):

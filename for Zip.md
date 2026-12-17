@@ -6,7 +6,7 @@ Run the following PowerShell script from the repository root (`D:\Trading\AstraQ
 $ErrorActionPreference = "Stop"
 
 $sourceRoot = (Resolve-Path "D:\Trading\AstraQuant").Path
-$destZip    = "D:\Trading\AstraQuant_Audit_Governance_Review_Sprint4_Prep.zip"
+$destZip    = "D:\Trading\AstraQuant_Sprint4_Slice41.zip"
 $destZipFull = [System.IO.Path]::GetFullPath($destZip)
 
 # Directories excluded at ANY depth (never descended into)
@@ -269,7 +269,18 @@ try {
         "docs/governance/reviews/GOV-1_PA_VERIFICATION_ROUND2.md",
         "docs/governance/reviews/GOV-1_PA_VERIFICATION_ROUND3.md",
         "docs/governance/reviews/GOV-1_PA_VERIFICATION_ROUND4.md",
-        "docs/governance/reviews/GOV-1_CORRECTIONS_AND_VERIFICATION.md"
+        "docs/governance/reviews/GOV-1_CORRECTIONS_AND_VERIFICATION.md",
+        "docs/reviews/SPRINT4_MATH_SPEC_INDEPENDENT_REVIEW_R1.md",
+        "docs/reviews/SPRINT4_MATH_SPEC_INDEPENDENT_REVIEW_R2.md",
+        "docs/reviews/SPRINT4_MATH_SPEC_INDEPENDENT_REVIEW_R3.md",
+        "docs/reviews/SPRINT4_SLICE41_INDEPENDENT_REVIEW.md",
+        "backend/app/services/orderflow/__init__.py",
+        "backend/app/services/orderflow/grid.py",
+        "backend/app/services/orderflow/models.py",
+        "backend/app/services/orderflow/classification.py",
+        "backend/app/services/orderflow/footprint.py",
+        "backend/app/services/orderflow/cvd.py",
+        "tests/test_sprint4_1_orderflow.py"
     )
     foreach ($req in $required) {
         if ($entries -notcontains $req) {

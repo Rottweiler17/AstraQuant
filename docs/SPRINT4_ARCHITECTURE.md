@@ -60,17 +60,18 @@ Performance budget for compute on read (proposal, to be measured in 4.3): one se
 ## 6. Domain contract changes needed (owner approval, slice 4.1)
 | ID | Change | Why |
 |---|---|---|
-| DC-1 | Add `INFERRED_ORDER_MATCH` to `AggressorInferenceMethod` | D-S2 |
-| DC-2 | Add optional `buy_order_id`, `sell_order_id` and `unknown_reason` to `TickTradeRecord` (or a separate order-match result model) | Order-match lineage and reason codes |
+| DC-1 | Add `INFERRED_ORDER_MATCH` and `NONE` to `AggressorInferenceMethod` | D-S2 |
+| DC-2 | Add optional `buy_order_id`, `sell_order_id`, `unknown_reason`, raw exchange time, source stream id and record offset to `TickTradeRecord` (or a separate order-match result model) | Order-match lineage and reason codes |
 | DC-3 | Ordering key for sources without sequence numbers (`L3OrderEventRecord.sequence_number` is required ≥ 1) | NSE files have no sequence numbers |
 | DC-4 | Allow price 0 for spread orders in L3 records, or exclude spread orders at ingestion | NSE spread orders may carry 0 |
+| DC-5 | Exact prices (`Decimal` or integer minor units) in trade, BBO and L3 records and in Parquet | Float prices lose a paise on naive conversion (math spec review MS-03) |
 
 `backend/app/domain/` is protected; each change needs an owner unlock and is listed in the slice's decision request.
 
 ## 7. Slices and gates (D-S6)
 | Slice | Content | Entry gate | Exit gate |
 |---|---|---|---|
-| 4.1 | grid, classification, footprint, delta, CVD on synthetic fixtures | Owner authorizes Sprint 4; math spec independently reviewed (D-S3); DC-1/DC-2 approved | Acceptance criteria §2 |
+| 4.1 | grid, classification, footprint, delta, CVD on synthetic fixtures | Owner authorizes Sprint 4; math spec independently reviewed (D-S3); DC-1/DC-2/DC-5 approved | Acceptance criteria §2 |
 | 4.2 | Volume profile (exact and coarse) | 4.1 approved | §3 |
 | 4.3 | Facade + GET API, compute on read | 4.2 approved; O-ARCH-1 decided | §4 |
 | 4.4 | Frontend with Lightweight Charts | 4.3 approved; dependency review | §5 |

@@ -1,6 +1,6 @@
 # ADR-008: Aggressor Classification from Exchange Order-Match Data
 
-- **Status:** Proposed (draft for owner decision; implements D-S2). Not binding until the owner records it as Decided in `docs/governance/DECISION_REGISTER.md`.
+- **Status:** Accepted (owner, 2026-12-17, DEC-2026-12-17-S41). Implements D-S2; matches the independently reviewed specification revision 3. 
 - **Date:** 2026-12-16
 - **Deciders:** Project owner, on the recommendation of the Principal Architect role
 
@@ -11,9 +11,9 @@ Historical exchange order logs (for example NSE Historical Order & Trade Data, F
 
 ## Decision (proposed)
 1. Add `INFERRED_ORDER_MATCH` to `AggressorInferenceMethod`. Trades classified this way have `aggressor_is_inferred = true` and are never `OBSERVED`.
-2. Rule and `UNKNOWN` cases as in `SPRINT4_ORDERFLOW_MATHEMATICAL_SPECIFICATION.md` §3.2 (auction, missing order, stop order, spread order, tie, integrity failure).
+2. Rule and `UNKNOWN` cases as in `SPRINT4_ORDERFLOW_MATHEMATICAL_SPECIFICATION.md` §3.2 (revision 3): the aggressor is the order with a trigger event at the trade time (an entry, or a modification to a strictly more aggressive price or to market); neither or both → `UNKNOWN`; auction, missing order, stop order, spread order and integrity failures → `UNKNOWN` with reason codes.
 3. Precedence: native exchange flag (`OBSERVED`) > `INFERRED_ORDER_MATCH` > quote rules > tick rule > `UNKNOWN`; a rule that applies but cannot decide yields `UNKNOWN` without falling through.
-4. The modification priority rule (assumption A-OM-1) defaults to "every modification resets priority" and is flagged until verified against exchange rules.
+4. The rule does not depend on the exchange's time-priority rule for modifications (A-OM-1). Layouts without a stop-order indicator yield `DEGRADED` results (`STOP_ORDERS_UNDETECTABLE`); the timing tolerance is verified on a licensed sample before real-data use.
 5. `confidence` is null for this method; the reason code carries the explanation.
 
 ## Consequences
