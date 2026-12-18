@@ -6,7 +6,46 @@ This document maintains a structured, copy-paste-ready engineering status report
 
 ---
 
-## Latest Report — Sprint 4 Slice 4.4 Order-Flow Frontend Views Technically Accepted
+## Latest Report — ADR-010 Phase 1: Read-only Angel One Candle Adapter Built
+
+```markdown
+# AstraQuant — ADR-010 Phase 1 Report (Read-only Angel One SmartAPI Candles, OHLCV Tier)
+Date: 2026-12-18 (IST) | Phase: Sprint 4 follow-up | Status: ADR-010 ACCEPTED BY THE OWNER (DEC-2026-12-18-ADR10); PHASE 1 TECHNICALLY ACCEPTED (Principal Architect round 2, DEC-2026-12-17-DEL); NO REAL DATA STORED; ENTITLEMENT PENDING OWNER REVIEW OF THE SMARTAPI TERMS
+No migration, no new dependency (stdlib urllib), no SDK, no order/position/holdings/funds endpoint, no API route. pyproject.toml, uv.lock and package files unchanged.
+
+## 1. Implemented
+- backend/app/ingestion/angel_one.py: GuardedTransport (exactly 4 requests: login, logout, getCandleData on apiconnect.angelone.in; GET scrip master on margincalculator.angelone.in; exact URL match; redirects refused); rate limiter 2/s and 150/min; AngelOneCredentials (API key and client code from .env only, SecretStr, separate from global Settings); in-memory session (PIN and TOTP passed per run, token dropped on logout); candle parsing (+05:30 required, UTC, exact paise, integer volume, duplicates refused); scrip-master FUTIDX parsing for NIFTY/BANKNIFTY (tick and lot UNVERIFIED); date chunking; in-session gap finder; AngelOneCandleAdapter (MarketDataPort, OHLCV only, every other dataset fails closed).
+- backend/app/ingestion/angel_one_cli.py (owner-run): register (source, PENDING_REVIEW entitlement, PENDING_VERIFICATION profile), status, approve (typed APPROVE, ADR-010 §5 terms checked, time stamped), master [--ingest], fetch [--ingest]. master and fetch refuse to contact Angel One unless the entitlement is approved, active and unchanged and the profile is VERIFIED. Revisions are never overwritten and are stored as BAR_REVISED events; in-session gaps as MISSING_BARS events.
+- backend/app/core/logging.py: redaction extended (jwtToken, refreshToken, feedToken, X-PrivateKey, totp, clientcode, pin, Bearer tokens, single-quoted dict reprs, mapping args, non-string messages, tracebacks).
+- backend/app/ingestion/pipeline.py: non-synthetic DataSource notes now name the provider.
+- .env.example: commented key names only.
+
+## 2. Review (docs/reviews/ADR010_ANGEL_ONE_PHASE1_REVIEW.md)
+Round 1 (security, market data, Principal Architect): CONDITIONAL, AO-01..AO-13 (4 MAJOR: logging filter regression, single-quote redaction gap, gaps, revisions). All fixed. Round 2: APPROVED; AO-14 and AO-15 (MINOR) fixed the same day. ADR-010 implementation notes 1-9 record where the code is narrower or stricter than the ADR.
+
+## 3. Tests and checks
+- Container: tests/test_angel_one_adapter.py 86 passed (synthetic Angel-shaped responses, fake transport, no network); full suite 1380 passed (1294 + 86), 1 existing warning; ruff clean; mypy clean (81 files).
+- PC verification (scripts\verify_and_package.cmd): PENDING.
+
+## 4. Files changed
+New: backend/app/ingestion/angel_one.py; backend/app/ingestion/angel_one_cli.py; tests/test_angel_one_adapter.py; docs/reviews/ADR010_ANGEL_ONE_PHASE1_REVIEW.md.
+Changed: backend/app/core/logging.py; backend/app/ingestion/pipeline.py (one line); docs/ADR/010-read-only-broker-market-data-angel-one.md (status, implementation notes); docs/governance/DECISION_REGISTER.md (DEC-2026-12-18-ADR10, current gate); .env.example; TASKS.md; docs/ARCHITECT_HANDOFF_REPORT.md; for Zip.md.
+
+## 5. Deferral register (owner = Implementation Lead unless stated)
+| Item | Reason | Impact now | Target | Acceptance condition |
+|---|---|---|---|---|
+| NSE session/holiday calendar for real dates | Needs an official NSE source; must not be fabricated | Real coarse profile answers UNAVAILABLE (NO_SESSION); session open/close gaps not checked | Phase 1b | Calendar loaded from an official NSE circular with source reference; open/close gap check with tests |
+| Source declarations (quantity unit, bar label, daily label) | Need evidence from the first real responses | Results stay UNAVAILABLE (QTY_UNIT_UNKNOWN, BAR_LABEL_UNKNOWN) | Phase 1b | Declarations file with response hash, contract-spec source and date; market-data review + PA |
+| Day limits for 15m/1h/1d, IP/MAC headers, scrip-master tick unit | UNVERIFIED Angel One facts | Possible request errors or wrong tick until checked | First real fetch | Checked against real responses; ADR note updated |
+| Entitlement approval | Owner must read the SmartAPI terms | Nothing contacts Angel One | Owner | `approve` run with the terms' name, version and date |
+
+## 6. Next
+Owner: create a SmartAPI app of the historical-data type (no static IP), read its terms, put the API key and client code in the local .env, then run register, approve, master --ingest and fetch. Then phase 1b (calendar and declarations). Sprint 5 S5-A decision still open.
+```
+
+---
+
+## Archive — Sprint 4 Slice 4.4 Order-Flow Frontend Views Technically Accepted (superseded by the ADR-010 phase 1 report above)
 
 ```markdown
 # AstraQuant — Sprint 4 Slice 4.4 Report (Order-Flow Frontend Views, Synthetic Only)

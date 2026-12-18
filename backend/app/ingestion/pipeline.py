@@ -409,7 +409,7 @@ class IngestionPipeline:
                     notes=(
                         "Deterministic synthetic test source (non-commercial)."
                         if adapter.is_synthetic
-                        else "Local verified file source."
+                        else f"External source ({adapter.provider_name}); see entitlement."
                     ),
                 )
             )

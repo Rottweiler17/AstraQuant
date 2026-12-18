@@ -145,7 +145,14 @@ Source for D1–D5 and D-S1–D-S6: owner message "AstraQuant — Owner Decision
 - **Decided:** D-S4 stands: results are computed on read and there is no migration `0013` now. The persistence question (stored per-session results versus a revised budget) is decided at slice 4.5, measured on a licensed real-data sample. The latency miss is a known, accepted gap until then.
 - **Not approved:** migration `0013`; any change to the latency budget.
 
+### DEC-2026-12-18-ADR10 — Angel One SmartAPI as the read-only OHLCV-tier provider (ADR-010)
+- **Source:** owner's choice "Accept ADR-010" on the decision card of 2026-12-18 (13:09 IST), after choosing Angel One SmartAPI as a free, data-only source earlier that day.
+- **Decided:** `docs/ADR/010-read-only-broker-market-data-angel-one.md` is accepted, including its clarification of ADR-003 for read-only broker market data. Angel One SmartAPI is the provider for the OHLCV tier (historical NFO index-futures candles). Only the `INFERRED_COARSE` volume profile can come from it; footprint, delta and CVD stay `UNAVAILABLE` on this source.
+- **Unchanged:** D-S1 still governs tick and order data (NSE first). ADR-003: no broker execution; the adapter allows only login, logout, candle and scrip-master requests. No migration, no new dependency, no static IP.
+- **Still owner-only:** reading the SmartAPI terms and approving the entitlement (`angel_one_cli approve`); putting the API key and client code in the local `.env`; running each fetch with the PIN and TOTP typed at the prompt; phase 2 (live feed) and Dhan as a later source.
+- **Phase 1 build:** delegated under DEC-2026-12-17-DEL; review AO-01..AO-13 in `docs/reviews/ADR010_ANGEL_ONE_PHASE1_REVIEW.md`.
+
 ---
 
 ## Current gate
-GOV-1 is approved. Under the standing delegation (DEC-2026-12-17-DEL), the agents accept slices technically and proceed through Sprint 4 slices 4.1–4.4 in order (4.1–4.4 technically accepted 2026-12-17), on synthetic data, with no migration unless separately approved, read-only `GET` routes only, and no broker code. Slice 4.5 (real-data adapter) needs verified provider licensing and an owner decision. Approved quantitative engines, migrations and providers are unchanged.
+GOV-1 is approved. Under the standing delegation (DEC-2026-12-17-DEL), the agents accept slices technically and proceed through Sprint 4 slices 4.1–4.4 in order (4.1–4.4 technically accepted 2026-12-17), on synthetic data, with no migration unless separately approved, read-only `GET` routes only, and no broker code. Slice 4.5 (real-data adapter) needs verified provider licensing and an owner decision. ADR-010 accepted 2026-12-18 (DEC-2026-12-18-ADR10): the read-only Angel One candle adapter (phase 1) is built; no real data is stored until the owner approves the entitlement. Approved quantitative engines and migrations are unchanged.

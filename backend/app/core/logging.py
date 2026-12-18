@@ -4,13 +4,17 @@ import json
 import logging
 import re
 import sys
+from collections.abc import Mapping
 from datetime import UTC, datetime
 from typing import Any
 
 _URL_SECRET_RE = re.compile(r"(://[^:/\s]+:)([^@/\s]+)(@)")
 _KV_SECRET_RE = re.compile(
-    r"(?i)\b(password|passwd|secret|token|api_key|apikey|authorization)\b(\s*[:=]\s*)([^\s,;\"']+)"
+    r"(?i)\b(password|passwd|secret|token|api_key|apikey|authorization|jwttoken|refreshtoken"
+    r"|feedtoken|x-privatekey|totp|clientcode|pin)\b([\"']?\s*[:=]\s*[\"']?)(?:Bearer\s+)?"
+    r"([^\s,;\"']+)"
 )
+_BEARER_RE = re.compile(r"(?i)\b(Bearer\s+)([A-Za-z0-9._~+/=-]+)")
 _SENSITIVE_EXTRA_KEYS = frozenset(
     {
         "password",
@@ -23,6 +27,13 @@ _SENSITIVE_EXTRA_KEYS = frozenset(
         "dsn",
         "authorization",
         "credentials",
+        "jwttoken",
+        "refreshtoken",
+        "feedtoken",
+        "x-privatekey",
+        "totp",
+        "clientcode",
+        "pin",
     }
 )
 
@@ -58,6 +69,7 @@ _STANDARD_RECORD_ATTRS = frozenset(
 def redact_secrets(text: str) -> str:
     """Redact credentials embedded in URLs or key=value pairs."""
     masked = _URL_SECRET_RE.sub(r"\1***\3", text)
+    masked = _BEARER_RE.sub(r"\1***", masked)
     return _KV_SECRET_RE.sub(r"\1\2***", masked)
 
 
@@ -73,13 +85,41 @@ def _sanitize_value(key: str, value: Any) -> Any:
     return value
 
 
+def _sanitize_args(args: Any) -> Any:
+    """Mask mapping arguments (or mappings inside tuple arguments) by key name."""
+    if isinstance(args, Mapping):
+        return {k: _sanitize_value(str(k), v) for k, v in args.items()}
+    if isinstance(args, tuple):
+        return tuple(
+            {k: _sanitize_value(str(k), v) for k, v in a.items()}
+            if isinstance(a, Mapping)
+            else a
+            for a in args
+        )
+    return args
+
+
 class SecretMaskingFilter(logging.Filter):
     """Logging filter that redacts credentials from log messages and extra fields."""
 
     def filter(self, record: logging.LogRecord) -> bool:
         if isinstance(record.msg, str):
-            record.msg = redact_secrets(record.msg)
-        if record.args:
+            if record.args:
+                # Mask mapping arguments by key first, then format, then redact the result:
+                # redacting the template alone can consume a "%s" placeholder (for example
+                # "token=%s") and leave the secret in args.
+                record.args = _sanitize_args(record.args)
+                try:
+                    rendered = record.getMessage()
+                except Exception:  # noqa: BLE001 - never let a bad format escape logging
+                    rendered = record.msg
+                record.msg = redact_secrets(rendered)
+                record.args = None
+            else:
+                record.msg = redact_secrets(record.msg)
+        elif not record.args:
+            record.msg = redact_secrets(str(record.msg))
+        elif record.args:
             if isinstance(record.args, tuple):
                 record.args = tuple(
                     redact_secrets(arg) if isinstance(arg, str) else arg for arg in record.args
@@ -88,6 +128,10 @@ class SecretMaskingFilter(logging.Filter):
                 record.args = {
                     k: _sanitize_value(str(k), v) for k, v in record.args.items()
                 }
+        if record.exc_info and not record.exc_text:
+            record.exc_text = logging.Formatter().formatException(record.exc_info)
+        if record.exc_text:
+            record.exc_text = redact_secrets(record.exc_text)
         for key in list(record.__dict__.keys()):
             if key not in _STANDARD_RECORD_ATTRS:
                 record.__dict__[key] = _sanitize_value(key, record.__dict__[key])
